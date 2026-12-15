@@ -156,17 +156,31 @@ class MoodleAPI {
                 $mpdo = $moodleDb->getPDO();
                 $prefix = $moodleDb->getTablePrefix();
                 
-                // 1. Probar por id exacto
-                $stmt = $mpdo->prepare("SELECT id FROM {$prefix}course WHERE id = ? LIMIT 1");
+                // 1. Probar por id exacto y por idnumber, priorizando el curso que tenga módulos/contenido real si el de id exacto está vacío
+                $stmt = $mpdo->prepare("
+                    SELECT c.id, (SELECT COUNT(*) FROM {$prefix}course_modules cm WHERE cm.course = c.id) as mod_cnt
+                    FROM {$prefix}course c
+                    WHERE c.id = ? LIMIT 1
+                ");
                 $stmt->execute([(int)$targetId]);
-                $realId = $stmt->fetchColumn();
-                if ($realId) return (int)$realId;
-                
-                // 2. Probar por idnumber
-                $stmt2 = $mpdo->prepare("SELECT id FROM {$prefix}course WHERE idnumber = ? OR idnumber = ? LIMIT 1");
+                $byId = $stmt->fetch(PDO::FETCH_ASSOC);
+
+                $stmt2 = $mpdo->prepare("
+                    SELECT c.id, (SELECT COUNT(*) FROM {$prefix}course_modules cm WHERE cm.course = c.id) as mod_cnt
+                    FROM {$prefix}course c
+                    WHERE c.idnumber = ? OR c.idnumber = ?
+                    ORDER BY mod_cnt DESC, c.id DESC LIMIT 1
+                ");
                 $stmt2->execute([(string)$targetId, (int)$targetId]);
-                $realId2 = $stmt2->fetchColumn();
-                if ($realId2) return (int)$realId2;
+                $byIdNum = $stmt2->fetch(PDO::FETCH_ASSOC);
+
+                if ($byId && $byIdNum && (int)$byId['id'] !== (int)$byIdNum['id']) {
+                    if ((int)$byId['mod_cnt'] === 0 && (int)$byIdNum['mod_cnt'] > 0) {
+                        return (int)$byIdNum['id'];
+                    }
+                }
+                if ($byId && !empty($byId['id'])) return (int)$byId['id'];
+                if ($byIdNum && !empty($byIdNum['id'])) return (int)$byIdNum['id'];
                 
                 // 3. Probar por shortname
                 $stmt3 = $mpdo->prepare("SELECT id FROM {$prefix}course WHERE shortname = ? LIMIT 1");
@@ -362,11 +376,69 @@ class MoodleAPI {
     }
     
     /**
+     * Garantiza que cualquier contraseña generada para Moodle cumpla la política de seguridad:
+     * - Al menos 8 caracteres
+     * - Al menos 1 dígito (0-9)
+     * - Al menos 1 minúscula (a-z)
+     * - Al menos 1 mayúscula (A-Z)
+     * - Al menos 1 carácter especial (*, -, #)
+     */
+    public static function ensureStrongPassword($password = '', $seed = '') {
+        $pwd = trim((string)$password);
+
+        if ($pwd === '') {
+            $cleanSeed = preg_replace('/[^a-zA-Z0-9]/', '', (string)$seed);
+            if ($cleanSeed !== '' && preg_match('/\d/', $cleanSeed)) {
+                $pwd = 'Edite-' . $cleanSeed . '*';
+            } else {
+                $upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+                $lower = 'abcdefghijkmnopqrstuvwxyz';
+                $digits = '23456789';
+                $specials = '*-#';
+                $all = $upper . $lower . $digits;
+                $chars = [
+                    $upper[random_int(0, strlen($upper) - 1)],
+                    $upper[random_int(0, strlen($upper) - 1)],
+                    $lower[random_int(0, strlen($lower) - 1)],
+                    $lower[random_int(0, strlen($lower) - 1)],
+                    $digits[random_int(0, strlen($digits) - 1)],
+                    $digits[random_int(0, strlen($digits) - 1)],
+                    $specials[random_int(0, strlen($specials) - 1)],
+                ];
+                for ($i = 0; $i < 3; $i++) {
+                    $chars[] = $all[random_int(0, strlen($all) - 1)];
+                }
+                shuffle($chars);
+                return implode('', $chars);
+            }
+        }
+
+        if (!preg_match('/[A-Z]/', $pwd)) {
+            $pwd .= 'E';
+        }
+        if (!preg_match('/[a-z]/', $pwd)) {
+            $pwd .= 'f';
+        }
+        if (!preg_match('/[0-9]/', $pwd)) {
+            $pwd .= '26';
+        }
+        if (!preg_match('/[^a-zA-Z0-9]/', $pwd)) {
+            $pwd .= '*';
+        }
+        while (strlen($pwd) < 8) {
+            $pwd .= random_int(2, 9);
+        }
+
+        return $pwd;
+    }
+
+    /**
      * Crear un usuario nuevo
      */
     public function createUser($username, $password, $firstname, $lastname, $email) {
         $username = strtolower(trim($username));
         $email = strtolower(trim($email));
+        $password = self::ensureStrongPassword($password, $username);
 
         // 1. Intentar crear por base de datos directa si está disponible
         require_once __DIR__ . '/moodle_db.php';
@@ -495,7 +567,8 @@ class MoodleAPI {
                     'lastname' => $lastname,
                     'email' => $email,
                     'auth' => 'manual',
-                    'lang' => 'es'
+                    'lang' => 'es',
+                    'maildisplay' => 0
                 ]
             ]
         ];
@@ -695,6 +768,8 @@ class MoodleAPI {
         $password = trim($gestorPassword ?? '');
         if (empty($password)) {
             $password = 'InspectorSepe-2026*';
+        } else {
+            $password = self::ensureStrongPassword($password, $username);
         }
 
         $cId = $this->findCourseId($courseId);
@@ -1024,7 +1099,26 @@ class MoodleAPI {
      * Matricular usuario en un curso (manual enrol)
      */
     public function enrolUser($userId, $courseId, $roleId = 5, $status = 0) { // 5 suele ser student
-        // 1. Intentar por base de datos primero (para evitar bloqueos de token)
+        // 1. Intentar por API REST de Moodle para disparar eventos y limpiar cachés internas de Moodle
+        $apiSuccess = false;
+        try {
+            $params = [
+                'enrolments' => [
+                    [
+                        'roleid' => (int)$roleId,
+                        'userid' => (int)$userId,
+                        'courseid' => (int)$courseId,
+                        'status' => (int)$status
+                    ]
+                ]
+            ];
+            $this->call('enrol_manual_enrol_users', $params);
+            $apiSuccess = true;
+        } catch (Exception $apiEx) {
+            // Continuamos con base de datos directa
+        }
+
+        // 2. Asegurar en base de datos directa que la matrícula y el rol existen correctamente
         require_once __DIR__ . '/moodle_db.php';
         $moodleDb = new MoodleDB();
         if ($moodleDb->isConnected()) {
@@ -1097,11 +1191,15 @@ class MoodleAPI {
                     return ['status' => true];
                 }
             } catch (Exception $dbEx) {
-                // Si falla, dejamos pasar al fallback de la API
+                if ($apiSuccess) return ['status' => true];
             }
         }
 
-        // 2. Fallback a la API de Moodle
+        if ($apiSuccess) {
+            return ['status' => true];
+        }
+
+        // 3. Fallback a la API de Moodle
         $params = [
             'enrolments' => [
                 [
@@ -1119,6 +1217,20 @@ class MoodleAPI {
      * Añadir usuario a un grupo
      */
     public function addUserToGroup($groupId, $userId) {
+        $apiSuccess = false;
+        try {
+            $params = [
+                'members' => [
+                    [
+                        'groupid' => (int)$groupId,
+                        'userid' => (int)$userId
+                    ]
+                ]
+            ];
+            $this->call('core_group_add_group_members', $params);
+            $apiSuccess = true;
+        } catch (Exception $apiEx) {}
+
         require_once __DIR__ . '/moodle_db.php';
         $moodleDb = new MoodleDB();
         if ($moodleDb->isConnected()) {
@@ -1134,9 +1246,11 @@ class MoodleAPI {
                 }
                 return true;
             } catch (Exception $e) {
-                // Fallback a API REST
+                if ($apiSuccess) return true;
             }
         }
+
+        if ($apiSuccess) return true;
 
         $params = [
             'members' => [
@@ -1171,7 +1285,7 @@ class MoodleAPI {
 
         // 2. Si no existe en Moodle, crearlo
         if (!$moodleUserId) {
-            $pass = !empty($userData['password']) ? $userData['password'] : ('Edite' . preg_replace('/[^a-zA-Z0-9]/', '', $username) . '!');
+            $pass = self::ensureStrongPassword($userData['password'] ?? '', $dni ?: $username);
             $uFname = !empty($fname) ? $fname : 'Alumno';
             $uLname = !empty($lname) ? $lname : 'Sin apellidos';
             $uEmail = !empty($email) ? $email : ($username . '@aula.local');

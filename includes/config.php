@@ -110,7 +110,7 @@ if (!headers_sent()) {
     header("X-XSS-Protection: 1; mode=block");
     header("Referrer-Policy: strict-origin-when-cross-origin");
     header("Strict-Transport-Security: max-age=31536000; includeSubDomains; preload");
-    header("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://api.qrserver.com; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none';");
+    header("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:; img-src 'self' data: blob: https://api.qrserver.com; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; frame-src 'self' blob: data:; worker-src 'self' blob: https://cdn.jsdelivr.net; connect-src 'self' blob: https://cdn.jsdelivr.net https://tessdata.projectnaptha.com; frame-ancestors 'self';");
     header("Permissions-Policy: geolocation=(), camera=(), microphone=(), payment=()");
 }
 
@@ -235,8 +235,8 @@ function audit_log($pdo, $accion, $entidad, $entidad_id = null, $datos_antiguos 
     $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
     $agent = $_SERVER['HTTP_USER_AGENT'] ?? 'Unknown';
     
-    $old_json = $datos_antiguos ? json_encode($datos_antiguos) : null;
-    $new_json = $datos_nuevos ? json_encode($datos_nuevos) : null;
+    $old_json = $datos_antiguos ? json_encode($datos_antiguos, JSON_UNESCAPED_UNICODE) : null;
+    $new_json = $datos_nuevos ? json_encode($datos_nuevos, JSON_UNESCAPED_UNICODE) : null;
     
     return $stmt->execute([
         $uid,
@@ -248,6 +248,32 @@ function audit_log($pdo, $accion, $entidad, $entidad_id = null, $datos_antiguos 
         $ip,
         $agent
     ]);
+}
+
+/**
+ * Protege la cuenta principal del Super-Administrador (id = 1 / username = 'admin').
+ * Devuelve true si otro usuario distinto intenta modificar/tocar dicha cuenta.
+ */
+if (!function_exists('is_protected_superadmin_target')) {
+    function is_protected_superadmin_target($targetUserId, $pdo = null) {
+        $tid = (int)$targetUserId;
+        $actorId = (int)($_SESSION['user_id'] ?? 0);
+        if ($tid <= 0) return false;
+
+        $isSuperAdmin = ($tid === 1);
+        if (!$isSuperAdmin && $pdo) {
+            try {
+                $st = $pdo->prepare("SELECT username FROM usuarios WHERE id = ? LIMIT 1");
+                $st->execute([$tid]);
+                $uname = strtolower(trim((string)$st->fetchColumn()));
+                if ($uname === 'admin') {
+                    $isSuperAdmin = true;
+                }
+            } catch (Exception $e) {}
+        }
+
+        return ($isSuperAdmin && $actorId !== $tid);
+    }
 }
 
 ?>

@@ -2,9 +2,12 @@
 // includes/fp_sidebar.php
 $current_fp_page = basename($_SERVER['PHP_SELF']);
 ?>
+<link rel="stylesheet" href="css/redesign_2026.css?v=20261203a">
+<script src="js/redesign_2026.js?v=20261209a" defer></script>
 <script>
-    // Aplicar el ancho de la sidebar y el tema antes de que se renderice el resto para evitar destellos
+    // Aplicar el ancho de la sidebar, diseño 2026 y tema antes de que se renderice el resto para evitar destellos
     (function() {
+        document.documentElement.classList.add('ui-v2');
         const savedWidth = localStorage.getItem('sidebarWidth');
         if (savedWidth && window.innerWidth > 1024) {
             document.documentElement.style.setProperty('--sidebar-width', savedWidth + 'px');

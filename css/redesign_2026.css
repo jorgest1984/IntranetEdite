@@ -1,0 +1,849 @@
+/* ==========================================================================
+   css/redesign_2026.css (v2 — Deep Dynamic Overhaul + Outfit/DM Sans)
+   Scoped strictly to html.ui-v2 so 1-click rollback to Classic UI is instant.
+   ========================================================================== */
+
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@500;600&family=Outfit:wght@500;600;700;800&display=swap');
+
+/* 1. TOKENS */
+html.ui-v2 {
+    --v2-font-display: 'Outfit', 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --v2-font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --v2-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --v2-primary: #2563eb;
+    --v2-primary-2: #4f46e5;
+    --v2-cyan: #0ea5e9;
+    --v2-emerald: #10b981;
+    --v2-ink: #0b1220;
+    --v2-ink-2: #334155;
+    --v2-muted: #64748b;
+
+    --v2-canvas: #eef2f9;
+    --v2-surface: #ffffff;
+    --v2-surface-2: #f8fafd;
+    --v2-border: rgba(15, 23, 42, 0.08);
+    --v2-border-strong: rgba(15, 23, 42, 0.15);
+
+    --v2-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --v2-shadow-sm: 0 3px 10px -2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+    --v2-shadow-md: 0 12px 28px -6px rgba(15, 23, 42, 0.09), 0 4px 10px -3px rgba(15, 23, 42, 0.05);
+    --v2-shadow-lg: 0 24px 48px -12px rgba(15, 23, 42, 0.16), 0 8px 18px -6px rgba(15, 23, 42, 0.08);
+
+    --v2-radius-card: 20px;
+    --v2-radius-control: 11px;
+    --v2-sidebar-bg: linear-gradient(180deg, #090e1c 0%, #0f172a 50%, #13203d 100%);
+}
+
+html.ui-v2.dark-theme {
+    --v2-ink: #f8fafc;
+    --v2-ink-2: #cbd5e1;
+    --v2-muted: #94a3b8;
+    --v2-canvas: #050914;
+    --v2-surface: #0d1526;
+    --v2-surface-2: #131e36;
+    --v2-border: rgba(148, 163, 184, 0.14);
+    --v2-border-strong: rgba(148, 163, 184, 0.26);
+    --v2-shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.4);
+    --v2-shadow-md: 0 14px 32px rgba(0, 0, 0, 0.55);
+    --v2-shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.72);
+    --v2-sidebar-bg: linear-gradient(180deg, #040711 0%, #080f1f 55%, #0c1730 100%);
+}
+
+/* 2. GLOBAL TYPOGRAPHY & DYNAMIC AURORA CANVAS */
+html.ui-v2 body {
+    font-family: var(--v2-font-sans) !important;
+    font-size: 15px !important;
+    line-height: 1.55 !important;
+    color: var(--v2-ink) !important;
+    background-color: var(--v2-canvas) !important;
+    background-image:
+        radial-gradient(680px circle at 14% 4%, rgba(37, 99, 235, 0.085), transparent 60%),
+        radial-gradient(620px circle at 88% 8%, rgba(14, 165, 233, 0.075), transparent 55%),
+        radial-gradient(540px circle at 52% 96%, rgba(79, 70, 229, 0.05), transparent 60%) !important;
+    background-attachment: fixed !important;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+html.ui-v2.dark-theme body {
+    background-image:
+        radial-gradient(720px circle at 16% 2%, rgba(37, 99, 235, 0.2), transparent 55%),
+        radial-gradient(640px circle at 88% 12%, rgba(14, 165, 233, 0.14), transparent 50%),
+        radial-gradient(560px circle at 50% 98%, rgba(79, 70, 229, 0.12), transparent 55%) !important;
+}
+
+html.ui-v2 h1,
+html.ui-v2 h2,
+html.ui-v2 h3,
+html.ui-v2 h4,
+html.ui-v2 .page-title h1,
+html.ui-v2 .page-header-premium h1,
+html.ui-v2 .home-section-title,
+html.ui-v2 .kpi-value,
+html.ui-v2 .stat-value {
+    font-family: var(--v2-font-display) !important;
+    letter-spacing: -0.025em !important;
+}
+
+html.ui-v2 code,
+html.ui-v2 kbd,
+html.ui-v2 .badge-action {
+    font-family: var(--v2-font-mono) !important;
+}
+
+html.ui-v2 table,
+html.ui-v2 .kpi-value,
+html.ui-v2 .stat-value {
+    font-variant-numeric: tabular-nums !important;
+}
+
+/* 3. FLOATING DETACHED COSMIC SIDEBAR (DESKTOP) */
+@media (min-width: 1025px) {
+    html.ui-v2 .sidebar,
+    html.ui-v2 .fp-sidebar {
+        top: 12px !important;
+        left: 12px !important;
+        height: calc(100vh - 24px) !important;
+        border-radius: 22px !important;
+        border: 1px solid rgba(148, 163, 184, 0.16) !important;
+        box-shadow: 0 20px 50px -12px rgba(2, 6, 23, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+    }
+
+    html.ui-v2 .main-content {
+        margin-left: calc(var(--sidebar-width, 260px) + 18px) !important;
+        padding: 1.35rem 2.2rem 2.5rem !important;
+    }
+}
+
+html.ui-v2 .sidebar,
+html.ui-v2 .fp-sidebar {
+    background: var(--v2-sidebar-bg) !important;
+    color: #cbd5e1 !important;
+}
+
+html.ui-v2 .sidebar-header,
+html.ui-v2 .fp-sidebar-header {
+    border-bottom: 1px solid rgba(148, 163, 184, 0.12) !important;
+    background: radial-gradient(circle at 25% 0%, rgba(56, 189, 248, 0.22), transparent 68%) !important;
+    padding: 1.25rem 1.15rem !important;
+}
+
+html.ui-v2 .sidebar-logo {
+    background: transparent !important;
+    padding: 4px 2px !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+
+html.ui-v2 .sidebar-logo img,
+html.ui-v2 .fp-sidebar-header img {
+    background: transparent !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    filter: invert(1) hue-rotate(180deg) brightness(1.22) saturate(1.25) drop-shadow(0 2px 8px rgba(14, 165, 233, 0.25)) !important;
+    opacity: 0.96;
+    transition: transform 0.22s ease, opacity 0.22s ease;
+}
+
+html.ui-v2 .sidebar-logo img:hover,
+html.ui-v2 .fp-sidebar-header img:hover {
+    opacity: 1;
+    transform: scale(1.03);
+}
+
+html.ui-v2 .sidebar-title,
+html.ui-v2 .fp-sidebar-header div {
+    color: #ffffff !important;
+    font-family: var(--v2-font-display) !important;
+    font-weight: 700 !important;
+    font-size: 1.02rem !important;
+}
+
+html.ui-v2 .sidebar-title span {
+    color: #94a3b8 !important;
+    font-size: 0.72rem !important;
+    font-weight: 500 !important;
+}
+
+html.ui-v2 .sidebar-quick-search {
+    background: rgba(255, 255, 255, 0.07) !important;
+    border: 1px solid rgba(148, 163, 184, 0.18) !important;
+    color: #e2e8f0 !important;
+    border-radius: 12px !important;
+    margin: 0.85rem 0.9rem 0.5rem !important;
+    padding: 0.62rem 0.85rem !important;
+    font-size: 0.84rem !important;
+    transition: all 0.22s ease !important;
+}
+
+html.ui-v2 .sidebar-quick-search:hover {
+    background: rgba(56, 189, 248, 0.14) !important;
+    border-color: rgba(56, 189, 248, 0.5) !important;
+    color: #ffffff !important;
+    transform: translateY(-1px);
+}
+
+html.ui-v2 .sidebar-quick-search kbd {
+    background: rgba(15, 23, 42, 0.85) !important;
+    border: 1px solid rgba(148, 163, 184, 0.3) !important;
+    color: #cbd5e1 !important;
+    border-radius: 6px !important;
+    font-size: 0.68rem !important;
+}
+
+html.ui-v2 .sidebar-menu,
+html.ui-v2 .fp-menu {
+    padding: 0.35rem 0.65rem 1.25rem !important;
+}
+
+html.ui-v2 .sidebar .menu-divider,
+html.ui-v2 .fp-sidebar .menu-divider {
+    color: #64748b !important;
+    font-family: var(--v2-font-display) !important;
+    font-size: 0.67rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.1em !important;
+    padding: 16px 12px 6px !important;
+}
+
+html.ui-v2 .sidebar-menu li a,
+html.ui-v2 .fp-menu li a {
+    color: #cbd5e1 !important;
+    border-radius: 12px !important;
+    margin: 3px 0 !important;
+    padding: 10px 13px !important;
+    font-size: 0.88rem !important;
+    font-weight: 500 !important;
+    border-right: none !important;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+html.ui-v2 .sidebar-menu li a svg,
+html.ui-v2 .fp-menu li a svg {
+    fill: currentColor !important;
+    opacity: 0.72 !important;
+    transition: transform 0.2s ease, opacity 0.2s ease !important;
+}
+
+html.ui-v2 .sidebar-menu li a:hover,
+html.ui-v2 .fp-menu li a:hover {
+    background: rgba(255, 255, 255, 0.08) !important;
+    color: #ffffff !important;
+    transform: translateX(4px);
+}
+
+html.ui-v2 .sidebar-menu li a:hover svg,
+html.ui-v2 .fp-menu li a:hover svg {
+    opacity: 1 !important;
+    transform: scale(1.1);
+}
+
+html.ui-v2 .sidebar-menu li a.active,
+html.ui-v2 .fp-menu li a.active {
+    background: linear-gradient(135deg, #2563eb 0%, #0ea5e9 100%) !important;
+    color: #ffffff !important;
+    font-weight: 600 !important;
+    box-shadow: 0 8px 20px -4px rgba(37, 99, 235, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
+}
+
+html.ui-v2 .sidebar-menu li a.active svg,
+html.ui-v2 .fp-menu li a.active svg {
+    color: #ffffff !important;
+    opacity: 1 !important;
+}
+
+html.ui-v2 .fp-submenu {
+    background: rgba(0, 0, 0, 0.22) !important;
+    border-radius: 12px !important;
+    margin: 4px 4px 8px !important;
+    padding: 6px 6px 6px 22px !important;
+}
+
+html.ui-v2 .sidebar-footer {
+    border-top: 1px solid rgba(148, 163, 184, 0.14) !important;
+    background: rgba(2, 6, 23, 0.42) !important;
+}
+
+html.ui-v2 .sidebar-footer .user-name,
+html.ui-v2 .sidebar-footer strong {
+    color: #ffffff !important;
+}
+
+html.ui-v2 .sidebar-footer .user-role,
+html.ui-v2 .sidebar-footer span {
+    color: #94a3b8 !important;
+}
+
+html.ui-v2 .sidebar::-webkit-scrollbar,
+html.ui-v2 .fp-sidebar::-webkit-scrollbar {
+    width: 5px;
+}
+
+html.ui-v2 .sidebar::-webkit-scrollbar-thumb,
+html.ui-v2 .fp-sidebar::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.26);
+    border-radius: 99px;
+}
+
+/* 4. DYNAMIC FROSTED TOP COMMAND BAR (Injected by JS in ui-v2) */
+#efp-v2-topbar {
+    display: none;
+}
+
+html.ui-v2 #efp-v2-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    position: sticky;
+    top: 12px;
+    z-index: 90;
+    margin-bottom: 1.35rem;
+    padding: 10px 16px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.78);
+    backdrop-filter: blur(16px) saturate(180%);
+    -webkit-backdrop-filter: blur(16px) saturate(180%);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 8px 24px -8px rgba(15, 23, 42, 0.08);
+}
+
+html.ui-v2.dark-theme #efp-v2-topbar {
+    background: rgba(13, 21, 38, 0.78);
+    border-color: rgba(148, 163, 184, 0.16);
+    box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.5);
+}
+
+.v2-tb-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.v2-tb-crumb {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--v2-font-display);
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--v2-ink);
+}
+
+.v2-tb-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #2563eb, #0ea5e9);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+    flex-shrink: 0;
+}
+
+.v2-tb-date {
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--v2-muted);
+    padding-left: 10px;
+    border-left: 1px solid var(--v2-border-strong);
+}
+
+.v2-tb-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.v2-tb-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-decoration: none;
+    color: var(--v2-ink-2);
+    background: rgba(15, 23, 42, 0.045);
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.18s ease;
+}
+
+html.ui-v2.dark-theme .v2-tb-pill {
+    background: rgba(255, 255, 255, 0.06);
+    color: #e2e8f0;
+}
+
+.v2-tb-pill:hover {
+    background: rgba(37, 99, 235, 0.12);
+    color: var(--v2-primary);
+    border-color: rgba(37, 99, 235, 0.25);
+    transform: translateY(-1px);
+}
+
+.v2-tb-search {
+    background: var(--v2-surface) !important;
+    border: 1px solid var(--v2-border-strong) !important;
+    padding: 6px 13px !important;
+}
+
+/* 5. SIGNATURE DARK-AURORA HERO CARD (home.php) */
+@keyframes v2AuroraShift {
+    0% { background-position: 0% 50%; }
+    50% { background-position: 100% 50%; }
+    100% { background-position: 0% 50%; }
+}
+
+html.ui-v2 .user-hero-card {
+    background: linear-gradient(125deg, #0b132b 0%, #172554 45%, #1e3a8a 78%, #0369a1 100%) !important;
+    background-size: 200% 200% !important;
+    animation: v2AuroraShift 14s ease infinite !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+    border-radius: 24px !important;
+    box-shadow: 0 22px 46px -14px rgba(15, 23, 42, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+    padding: 2.2rem 2.2rem 2rem !important;
+    color: #ffffff !important;
+    position: relative;
+    overflow: hidden;
+}
+
+html.ui-v2 .user-hero-card::after {
+    content: '';
+    position: absolute;
+    width: 340px;
+    height: 340px;
+    right: -80px;
+    top: -120px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(56, 189, 248, 0.32), transparent 68%);
+    pointer-events: none;
+}
+
+html.ui-v2 .user-hero-greeting,
+html.ui-v2 .user-hero-name {
+    color: #ffffff !important;
+    font-family: var(--v2-font-display) !important;
+    font-size: 1.75rem !important;
+    font-weight: 800 !important;
+}
+
+html.ui-v2 .user-hero-name {
+    background: linear-gradient(90deg, #ffffff 0%, #bae6fd 55%, #38bdf8 100%) !important;
+    -webkit-background-clip: text !important;
+    background-clip: text !important;
+    -webkit-text-fill-color: transparent !important;
+}
+
+html.ui-v2 .user-hero-meta,
+html.ui-v2 .user-meta-item {
+    color: rgba(226, 232, 240, 0.9) !important;
+}
+
+html.ui-v2 .user-role-badge {
+    background: rgba(255, 255, 255, 0.16) !important;
+    color: #ffffff !important;
+    border: 1px solid rgba(255, 255, 255, 0.28) !important;
+    backdrop-filter: blur(8px) !important;
+}
+
+html.ui-v2 .user-hero-avatar-wrapper {
+    box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.45), 0 14px 28px rgba(0, 0, 0, 0.38) !important;
+}
+
+html.ui-v2 .btn-user-hero {
+    background: rgba(255, 255, 255, 0.16) !important;
+    color: #ffffff !important;
+    border: 1px solid rgba(255, 255, 255, 0.3) !important;
+    backdrop-filter: blur(10px) !important;
+    border-radius: 12px !important;
+    font-weight: 700 !important;
+}
+
+html.ui-v2 .btn-user-hero:hover {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    transform: translateY(-2px);
+}
+
+/* 6. PAGE HEADERS & COMMAND TOOLBARS */
+html.ui-v2 .page-header,
+html.ui-v2 .page-header-premium {
+    background: var(--v2-surface) !important;
+    border: 1px solid var(--v2-border) !important;
+    border-radius: var(--v2-radius-card) !important;
+    padding: 1.3rem 1.65rem !important;
+    margin-bottom: 1.5rem !important;
+    box-shadow: var(--v2-shadow-sm) !important;
+}
+
+html.ui-v2 .page-header-premium h1,
+html.ui-v2 .page-title h1 {
+    font-size: 1.68rem !important;
+    font-weight: 800 !important;
+    color: var(--v2-ink) !important;
+}
+
+html.ui-v2 .page-header .header-search {
+    display: none !important;
+}
+
+html.ui-v2 .page-title p {
+    color: var(--v2-muted) !important;
+    font-size: 0.92rem !important;
+}
+
+html.ui-v2 .top-banner {
+    background: linear-gradient(135deg, #0b1120 0%, #172554 100%) !important;
+    border: 1px solid rgba(148, 163, 184, 0.2) !important;
+    border-radius: 16px !important;
+    padding: 11px 15px !important;
+    box-shadow: var(--v2-shadow-md) !important;
+    gap: 8px !important;
+}
+
+html.ui-v2 .top-banner .banner-btn {
+    background: rgba(255, 255, 255, 0.09) !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+    color: #f8fafc !important;
+    border-radius: 9px !important;
+    padding: 7px 12px !important;
+    font-size: 0.8rem !important;
+    font-weight: 600 !important;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+html.ui-v2 .top-banner .banner-btn:hover {
+    background: linear-gradient(135deg, #2563eb, #0ea5e9) !important;
+    border-color: rgba(255, 255, 255, 0.35) !important;
+    transform: translateY(-2px);
+    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.4) !important;
+}
+
+/* 7. SEGMENTED TABS */
+html.ui-v2 .tabs-header,
+html.ui-v2 .tabs-container {
+    background: rgba(15, 23, 42, 0.055) !important;
+    padding: 6px !important;
+    border-radius: 15px !important;
+    border: 1px solid var(--v2-border) !important;
+    display: inline-flex !important;
+    flex-wrap: wrap !important;
+    gap: 5px !important;
+    margin-bottom: 1.5rem !important;
+}
+
+html.ui-v2.dark-theme .tabs-header,
+html.ui-v2.dark-theme .tabs-container {
+    background: rgba(255, 255, 255, 0.05) !important;
+}
+
+html.ui-v2 .tabs-header .tab-btn,
+html.ui-v2 .tabs-container .tab-item {
+    border-radius: 10px !important;
+    border: none !important;
+    padding: 9px 18px !important;
+    font-family: var(--v2-font-display) !important;
+    font-weight: 600 !important;
+    font-size: 0.88rem !important;
+    color: var(--v2-muted) !important;
+    background: transparent !important;
+    transition: all 0.2s ease !important;
+}
+
+html.ui-v2 .tabs-header .tab-btn.active,
+html.ui-v2 .tabs-container .tab-item.active {
+    background: var(--v2-surface) !important;
+    color: var(--v2-primary) !important;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.1) !important;
+}
+
+html.ui-v2.dark-theme .tabs-header .tab-btn.active,
+html.ui-v2.dark-theme .tabs-container .tab-item.active {
+    background: #1e293b !important;
+    color: #38bdf8 !important;
+}
+
+/* 8. DYNAMIC BENTO CARDS, KPIS & INTERACTIVE TILES */
+html.ui-v2 .form-card,
+html.ui-v2 .filter-card,
+html.ui-v2 .panel-card,
+html.ui-v2 .kpi-card,
+html.ui-v2 .stat-card,
+html.ui-v2 .widget,
+html.ui-v2 .table-wrap,
+html.ui-v2 .log-table-container,
+html.ui-v2 .table-container,
+html.ui-v2 .search-card,
+html.ui-v2 .card,
+html.ui-v2 .action-info-box {
+    background: var(--v2-surface) !important;
+    border: 1px solid var(--v2-border) !important;
+    border-radius: var(--v2-radius-card) !important;
+    box-shadow: var(--v2-shadow-sm) !important;
+    transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.26s ease, border-color 0.22s ease !important;
+}
+
+html.ui-v2 .kpi-card,
+html.ui-v2 .stat-card {
+    position: relative;
+    overflow: hidden;
+}
+
+html.ui-v2 .kpi-card::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: linear-gradient(90deg, #2563eb, #0ea5e9, #6366f1);
+    opacity: 0.85;
+}
+
+html.ui-v2 .kpi-card:hover,
+html.ui-v2 .stat-card:hover {
+    transform: translateY(-4px) !important;
+    box-shadow: var(--v2-shadow-md) !important;
+    border-color: rgba(37, 99, 235, 0.28) !important;
+}
+
+html.ui-v2 .tile {
+    border-radius: 20px !important;
+    border: 1px solid rgba(255, 255, 255, 0.22) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 10px 24px -8px rgba(15, 23, 42, 0.24) !important;
+    position: relative;
+    overflow: hidden;
+    transform-style: preserve-3d;
+    will-change: transform;
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s ease !important;
+}
+
+html.ui-v2 .tile:hover {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 22px 42px -12px rgba(15, 23, 42, 0.36) !important;
+}
+
+html.ui-v2 .tile .tile-icon {
+    width: 56px;
+    height: 56px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.18);
+    backdrop-filter: blur(8px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0 auto 0.75rem;
+    transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html.ui-v2 .tile:hover .tile-icon {
+    transform: scale(1.12) rotate(-3deg) !important;
+}
+
+html.ui-v2 .tile-title {
+    font-family: var(--v2-font-display) !important;
+    font-weight: 700 !important;
+    font-size: 1.02rem !important;
+    letter-spacing: -0.01em !important;
+}
+
+html.ui-v2 .tile-blue    { background: linear-gradient(135deg, #2563eb 0%, #0284c7 100%) !important; }
+html.ui-v2 .tile-primary { background: linear-gradient(135deg, #1d4ed8 0%, #4f46e5 100%) !important; }
+html.ui-v2 .tile-success { background: linear-gradient(135deg, #059669 0%, #10b981 100%) !important; }
+html.ui-v2 .tile-danger  { background: linear-gradient(135deg, #dc2626 0%, #e11d48 100%) !important; }
+html.ui-v2 .tile-warning { background: linear-gradient(135deg, #d97706 0%, #f59e0b 100%) !important; }
+
+/* 9. SCANNABLE FORMS & ULTRA-LEGIBLE CONTROLS */
+html.ui-v2 .form-section-title {
+    font-family: var(--v2-font-display) !important;
+    font-size: 0.98rem !important;
+    font-weight: 700 !important;
+    color: var(--v2-ink) !important;
+    background: linear-gradient(90deg, rgba(37, 99, 235, 0.07) 0%, transparent 85%) !important;
+    border-left: 4px solid var(--v2-primary) !important;
+    border-bottom: none !important;
+    border-radius: 0 10px 10px 0 !important;
+    padding: 9px 14px !important;
+    margin: 1.65rem 0 1.1rem !important;
+}
+
+html.ui-v2 .form-group label {
+    font-size: 0.8rem !important;
+    font-weight: 700 !important;
+    color: var(--v2-ink-2) !important;
+    letter-spacing: 0.01em !important;
+    margin-bottom: 6px !important;
+}
+
+html.ui-v2 .form-control,
+html.ui-v2 input[type="text"],
+html.ui-v2 input[type="email"],
+html.ui-v2 input[type="password"],
+html.ui-v2 input[type="number"],
+html.ui-v2 input[type="date"],
+html.ui-v2 input[type="search"],
+html.ui-v2 select,
+html.ui-v2 textarea {
+    font-family: var(--v2-font-sans) !important;
+    font-size: 0.92rem !important;
+    border-radius: var(--v2-radius-control) !important;
+    border: 1.5px solid var(--v2-border-strong) !important;
+    padding: 0.58rem 0.85rem !important;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease !important;
+}
+
+html.ui-v2 .form-control:focus,
+html.ui-v2 input:focus,
+html.ui-v2 select:focus,
+html.ui-v2 textarea:focus {
+    border-color: var(--v2-primary) !important;
+    box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.15) !important;
+    outline: none !important;
+}
+
+html.ui-v2 .btn-primary,
+html.ui-v2 .btn-save,
+html.ui-v2 .btn-buscar,
+html.ui-v2 .btn-search-submit {
+    font-family: var(--v2-font-display) !important;
+    background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%) !important;
+    border: none !important;
+    border-radius: 11px !important;
+    color: #ffffff !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.01em !important;
+    box-shadow: 0 6px 16px -3px rgba(37, 99, 235, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
+    position: relative;
+    overflow: hidden;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s ease !important;
+}
+
+html.ui-v2 .btn-primary:hover,
+html.ui-v2 .btn-save:hover,
+html.ui-v2 .btn-buscar:hover,
+html.ui-v2 .btn-search-submit:hover {
+    transform: translateY(-2px) !important;
+    box-shadow: 0 12px 24px -4px rgba(37, 99, 235, 0.5) !important;
+}
+
+/* Button Click Ripple */
+.v2-ripple {
+    position: absolute;
+    border-radius: 50%;
+    transform: scale(0);
+    background: rgba(255, 255, 255, 0.42);
+    animation: v2RippleAnim 0.55s ease-out forwards;
+    pointer-events: none;
+}
+
+@keyframes v2RippleAnim {
+    to { transform: scale(3.5); opacity: 0; }
+}
+
+/* 10. ULTRA-LEGIBLE EXECUTIVE TABLES */
+html.ui-v2 table {
+    font-size: 0.89rem !important;
+}
+
+html.ui-v2 table th {
+    font-family: var(--v2-font-display) !important;
+    font-size: 0.74rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.06em !important;
+    text-transform: uppercase !important;
+    color: var(--v2-muted) !important;
+    padding: 0.9rem 1rem !important;
+}
+
+html.ui-v2 table td {
+    padding: 0.88rem 1rem !important;
+    line-height: 1.45 !important;
+}
+
+html.ui-v2 .data-table tbody tr,
+html.ui-v2 .perf-table tbody tr,
+html.ui-v2 .log-table tbody tr {
+    transition: background-color 0.16s ease;
+}
+
+html.ui-v2 .data-table tbody tr:hover td,
+html.ui-v2 .perf-table tbody tr:hover td,
+html.ui-v2 .log-table tbody tr:hover td {
+    background-color: rgba(37, 99, 235, 0.055) !important;
+}
+
+/* 11. STAGGERED REVEAL MOTION */
+html.ui-v2 .v2-reveal {
+    opacity: 0;
+    transform: translateY(14px);
+    transition: opacity 0.42s cubic-bezier(0.16, 1, 0.3, 1), transform 0.42s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html.ui-v2 .v2-reveal.v2-visible {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+/* 12. RESPONSIVE (TABLET & MÓVIL) */
+@media (max-width: 1024px) {
+    html.ui-v2 .sidebar,
+    html.ui-v2 .fp-sidebar {
+        top: 0 !important;
+        left: 0 !important;
+        height: 100vh !important;
+        border-radius: 0 20px 20px 0 !important;
+    }
+    html.ui-v2 .main-content {
+        margin-left: 0 !important;
+        padding: 1rem 1rem 2rem !important;
+    }
+    html.ui-v2 #efp-v2-topbar {
+        top: 8px;
+        padding: 9px 12px 9px 52px; /* espacio para el botón hamburguesa móvil */
+        border-radius: 14px;
+    }
+    .v2-tb-date { display: none; }
+}
+
+@media (max-width: 640px) {
+    html.ui-v2 body {
+        font-size: 14px !important;
+    }
+    html.ui-v2 #efp-v2-topbar .v2-tb-right a.v2-tb-pill {
+        display: none;
+    }
+    html.ui-v2 .user-hero-card {
+        padding: 1.4rem 1.15rem !important;
+        border-radius: 18px !important;
+    }
+    html.ui-v2 .user-hero-greeting,
+    html.ui-v2 .user-hero-name {
+        font-size: 1.32rem !important;
+    }
+    html.ui-v2 .page-header,
+    html.ui-v2 .page-header-premium {
+        padding: 1rem 1.15rem !important;
+    }
+    html.ui-v2 .page-header-premium h1,
+    html.ui-v2 .page-title h1 {
+        font-size: 1.32rem !important;
+    }
+    html.ui-v2 .tabs-header,
+    html.ui-v2 .tabs-container {
+        width: 100% !important;
+        overflow-x: auto !important;
+        flex-wrap: nowrap !important;
+    }
+    html.ui-v2 .top-banner {
+        justify-content: flex-start !important;
+    }
+}

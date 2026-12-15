@@ -13,25 +13,33 @@
 }
 
 .widget {
-    background: var(--card-bg);
+    background: var(--glass-bg, var(--card-bg));
+    backdrop-filter: var(--glass-blur, blur(14px));
+    -webkit-backdrop-filter: var(--glass-blur, blur(14px));
     border: 1px solid var(--border-color);
-    border-radius: 12px;
+    border-radius: 18px;
     padding: 1.5rem;
-    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--glass-shadow, 0 8px 24px -6px rgba(15, 23, 42, 0.06));
+    transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.widget:hover {
+    border-color: var(--card-hover-border, rgba(0, 108, 228, 0.2));
 }
 
 .widget-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 1.5rem;
+    margin-bottom: 1.25rem;
     border-bottom: 1px solid var(--border-color);
-    padding-bottom: 0.75rem;
+    padding-bottom: 0.85rem;
 }
 
 .widget-title {
-    font-size: 1.1rem;
-    font-weight: 600;
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
     margin: 0;
     color: var(--text-color);
 }
@@ -39,37 +47,51 @@
 /* Table Styles for Audit/Widgets */
 .data-table {
     width: 100%;
-    border-collapse: collapse;
-    font-size: 0.875rem;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.855rem;
 }
 
 .data-table th, .data-table td {
-    padding: 0.75rem 1rem;
+    padding: 0.8rem 1rem;
     text-align: left;
     border-bottom: 1px solid var(--border-color);
 }
 
 .data-table th {
-    font-weight: 500;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
     color: var(--text-muted);
-    background-color: #f8fafc;
+    background-color: rgba(15, 23, 42, 0.025);
 }
 
-.data-table tr:hover td {
-    background-color: #fef2f2;
+.data-table tr:last-child td {
+    border-bottom: none;
+}
+
+.data-table tbody tr {
+    transition: background-color 0.15s ease;
+}
+
+.data-table tbody tr:hover td {
+    background-color: rgba(0, 108, 228, 0.045);
 }
 
 .badge {
-    display: inline-block;
-    padding: 0.25rem 0.5rem;
+    display: inline-flex;
+    align-items: center;
+    padding: 0.22rem 0.65rem;
     border-radius: 9999px;
-    font-size: 0.75rem;
-    font-weight: 500;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
 }
 
-.badge-success { background: rgba(16, 185, 129, 0.1); color: #10b981; }
-.badge-warning { background: rgba(245, 158, 11, 0.1); color: #f59e0b; }
-.badge-danger { background: rgba(239, 68, 68, 0.1); color: #ef4444; }
+.badge-success { background: rgba(16, 185, 129, 0.12); color: #059669; }
+.badge-warning { background: rgba(245, 158, 11, 0.14); color: #d97706; }
+.badge-danger { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
 
 /* Separator */
 .section-separator {

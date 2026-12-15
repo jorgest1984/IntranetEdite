@@ -111,8 +111,10 @@ $sections = [
         (has_permission([ROLE_ADMIN, ROLE_TUTOR]) ? ['title' => 'Formación Profesional', 'icon' => '<svg viewBox="0 0 24 24"><path d="M12 3L1 9l4 2.18v6L12 21l7-3.82v-6l2.12-1.15V17h2V9L12 3zm6.82 6L12 12.72 5.18 9 12 5.28 18.82 9zM17 15.99l-5 2.73-5-2.73v-3.72l5 2.73 5-2.73v3.72z"/></svg>', 'url' => 'formacion_profesional.php', 'color' => 'blue'] : null),
         (has_permission([ROLE_ADMIN, ROLE_TUTOR]) ? ['title' => 'Cursos Moodle', 'icon' => '<svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z"/></svg>', 'url' => 'cursos.php', 'color' => 'blue'] : null),
         (has_permission([ROLE_ADMIN, ROLE_TUTOR]) ? ['title' => 'Tutorías', 'icon' => '<svg viewBox="0 0 24 24"><path d="M15 8c0-1.42-.5-2.73-1.33-3.76.42-.14.86-.24 1.33-.24 2.21 0 4 1.79 4 4s-1.79 4-4 4c-.43 0-.84-.09-1.23-.21-.03-.01-.06-.02-.1-.03A5.98 5.98 0 0 0 15 8zm1.66 5.11C18.1 13.88 21 15.6 21 17v2h2v-2c0-2.12-3.32-3.6-5.34-3.89zM9 4c2.21 0 4 1.79 4 4s-1.79 4-4 4-4-1.79-4-4 1.79-4 4-4zm6 13c0-2.67-5.33-4-8-4s-8 1.33-8 4v2h16v-2z"/></svg>', 'url' => 'tutorias.php', 'color' => 'blue'] : null),
+        (can_access_recursos_admin() ? ['title' => 'Recursos y Contenidos', 'icon' => '<svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-1 10H5v-2h14v2zm0-4H5v-2h14v2z"/></svg>', 'url' => 'recursos_admin.php', 'color' => 'blue'] : null),
         (has_permission([ROLE_ADMIN, ROLE_TUTOR]) ? ['title' => 'Envío de claves', 'icon' => '<svg viewBox="0 0 24 24"><path d="M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z"/></svg>', 'url' => 'envio_claves.php', 'color' => 'black'] : null),
         (has_permission([ROLE_ADMIN]) ? ['title' => 'Usuarios', 'icon' => '<svg viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>', 'url' => 'usuarios.php', 'color' => 'black'] : null),
+        ['title' => 'Manuales de Uso', 'icon' => '<svg viewBox="0 0 24 24"><path d="M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 4h5v8l-2.5-1.5L6 12V4z"/></svg>', 'url' => 'manuales.php', 'color' => 'blue'],
     ]),
     'Áreas' => array_filter([
         (has_permission([ROLE_ADMIN, ROLE_ADMINISTRATIVO]) ? ['title' => 'Contabilidad', 'icon' => '<svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-6 2h4v4h-4V5zm-2 4H7V5h4v4zm-4 2h4v4H7v-4zm6 0h4v4h-4v-4zm-6 6h4v4H7v-4zm6 0h4v4h-4v-4z"/></svg>', 'url' => 'contabilidad.php', 'color' => 'blue'] : null),
@@ -271,6 +273,13 @@ $sections = [
             <div class="home-section" style="margin-bottom: 2rem;">
                 <h2 class="home-section-title">Intranet</h2>
                 <div class="tiles-grid" style="grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));">
+                    <!-- Rendimiento de usuarios -->
+                    <a href="rendimiento_usuarios.php" class="tile tile-blue">
+                        <div class="tile-icon">
+                            <svg viewBox="0 0 24 24"><path d="M16 6l2.29 2.29-4.88 4.88-4-4L2 16.59 3.41 18l6-6 4 4 6.3-6.29L22 12V6z"/></svg>
+                        </div>
+                        <div class="tile-title">Rendimiento de usuarios</div>
+                    </a>
                     <!-- Logs -->
                     <a href="auditoria.php" class="tile tile-danger">
                         <div class="tile-icon">

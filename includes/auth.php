@@ -2,6 +2,13 @@
 // includes/auth.php
 require_once __DIR__ . '/config.php';
 
+// Ocultar errores detallados en producción para evitar fuga de rutas o consultas SQL
+$currHost = $_SERVER['HTTP_HOST'] ?? '';
+if (!in_array($currHost, ['localhost', '127.0.0.1', 'localhost:8000', 'localhost:3000'], true)) {
+    @ini_set('display_errors', '0');
+    @ini_set('display_startup_errors', '0');
+}
+
 // Verificar si el usuario está logueado
 global $moodle_bypass_auth;
 if (empty($moodle_bypass_auth) && !isset($_SESSION['user_id'])) {
@@ -9,12 +16,62 @@ if (empty($moodle_bypass_auth) && !isset($_SESSION['user_id'])) {
     $uri = $_SERVER['REQUEST_URI'] ?? '';
     if (strpos($uri, 'api_') !== false || strpos($uri, '/api/') !== false) {
         if (ob_get_level()) { ob_clean(); }
+        http_response_code(401);
         header('Content-Type: application/json; charset=utf-8');
         echo json_encode(['success' => false, 'error' => 'Tu sesión ha expirado o no estás autenticado. Por favor, recarga la página o inicia sesión de nuevo.']);
         exit();
     }
     header("Location: index.php");
     exit();
+}
+
+// Verificar que el usuario siga activo, con su rol actualizado y que su sesión no haya sido revocada
+if (empty($moodle_bypass_auth) && !empty($_SESSION['user_id']) && empty($_SESSION['impersonator_id']) && isset($pdo)) {
+    $lastCheck = (int)($_SESSION['_auth_last_active_check'] ?? 0);
+    $checkInterval = (isset($_SESSION['rol_id']) && (int)$_SESSION['rol_id'] === 1) ? 5 : 30;
+    if ((time() - $lastCheck) >= $checkInterval) {
+        try {
+            $stAct = $pdo->prepare("SELECT activo, rol_id, session_version FROM usuarios WHERE id = ? LIMIT 1");
+            $stAct->execute([(int)$_SESSION['user_id']]);
+            $uRow = $stAct->fetch(PDO::FETCH_ASSOC);
+        } catch (Throwable $e) {
+            try {
+                $stAct = $pdo->prepare("SELECT activo, rol_id FROM usuarios WHERE id = ? LIMIT 1");
+                $stAct->execute([(int)$_SESSION['user_id']]);
+                $uRow = $stAct->fetch(PDO::FETCH_ASSOC);
+            } catch (Throwable $e2) {
+                $uRow = null;
+            }
+        }
+
+        if ($uRow !== null) {
+            $revoked = false;
+            if (array_key_exists('session_version', $uRow)) {
+                $dbVer = (int)$uRow['session_version'];
+                if (!isset($_SESSION['session_version'])) {
+                    $_SESSION['session_version'] = $dbVer;
+                } elseif ((int)$_SESSION['session_version'] !== $dbVer) {
+                    $revoked = true;
+                }
+            }
+            if ((int)$uRow['activo'] !== 1 || $revoked) {
+                session_unset();
+                session_destroy();
+                $uri = $_SERVER['REQUEST_URI'] ?? '';
+                if (strpos($uri, 'api_') !== false || strpos($uri, '/api/') !== false) {
+                    if (ob_get_level()) { ob_clean(); }
+                    http_response_code(401);
+                    header('Content-Type: application/json; charset=utf-8');
+                    echo json_encode(['success' => false, 'error' => 'Tu sesión ha sido cerrada por seguridad. Inicia sesión de nuevo.']);
+                    exit();
+                }
+                header("Location: index.php?timeout=1");
+                exit();
+            }
+            $_SESSION['rol_id'] = (int)$uRow['rol_id'];
+            $_SESSION['_auth_last_active_check'] = time();
+        }
+    }
 }
 
 // Variables de sesión disponibles:
@@ -35,6 +92,100 @@ function has_permission($required_roles) {
     
     // Si es un solo rol
     return $_SESSION['rol_id'] == $required_roles;
+}
+
+// Acceso al Repositorio de Contenidos (PDF / SCORM): Administradores, Tutores + usuarios autorizados (Patricia Ferreiro)
+if (!function_exists('can_access_recursos_admin')) {
+    function can_access_recursos_admin(): bool {
+        if (has_permission([ROLE_ADMIN, ROLE_TUTOR])) {
+            return true;
+        }
+
+        $normalize = static function ($str): string {
+            $s = trim((string)$str);
+            $s = function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
+            $s = strtr($s, [
+                'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u',
+                'à' => 'a', 'è' => 'e', 'ì' => 'i', 'ò' => 'o', 'ù' => 'u',
+                'ä' => 'a', 'ë' => 'e', 'ï' => 'i', 'ö' => 'o', 'ü' => 'u',
+                'ñ' => 'n'
+            ]);
+            return (string)preg_replace('/\s+/', ' ', $s);
+        };
+
+        $matchesAuthorized = static function ($fullName, $username = '', $email = '') use ($normalize): bool {
+            $n = $normalize($fullName);
+            if ($n !== '' && strpos($n, 'patricia') !== false && strpos($n, 'ferreiro') !== false) {
+                return true;
+            }
+            $u = $normalize($username);
+            $e = $normalize($email);
+            foreach ([$u, $e] as $val) {
+                if ($val !== '' && strpos($val, 'ferreiro') !== false && (strpos($val, 'patricia') !== false || preg_match('/(^|[._-])p[._-]?ferreiro/', $val))) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        if ($matchesAuthorized($_SESSION['nombre_completo'] ?? '', $_SESSION['username'] ?? '')) {
+            return true;
+        }
+
+        // Respaldo consultando BD por si la sesión no incluye apellidos o el username difiere
+        $uid = (int)($_SESSION['user_id'] ?? 0);
+        if ($uid > 0) {
+            static $cache = [];
+            if (array_key_exists($uid, $cache)) {
+                return $cache[$uid];
+            }
+            global $pdo;
+            $allowed = false;
+            if (isset($pdo) && $pdo instanceof PDO) {
+                try {
+                    $st = $pdo->prepare("SELECT nombre, apellidos, username, email FROM usuarios WHERE id = ? LIMIT 1");
+                    $st->execute([$uid]);
+                    $uRow = $st->fetch(PDO::FETCH_ASSOC);
+                    if ($uRow) {
+                        $full = trim(($uRow['nombre'] ?? '') . ' ' . ($uRow['apellidos'] ?? ''));
+                        $allowed = $matchesAuthorized($full, $uRow['username'] ?? '', $uRow['email'] ?? '');
+                    }
+                } catch (Throwable $e) {
+                    $allowed = false;
+                }
+            }
+            $cache[$uid] = $allowed;
+            return $allowed;
+        }
+
+        return false;
+    }
+}
+
+// Bloqueo estricto con registro en Auditoría ISO si un rol intenta acceder a un recurso no autorizado
+function require_permission($required_roles, $is_api = false) {
+    if (has_permission($required_roles)) {
+        return true;
+    }
+    global $pdo;
+    if (isset($pdo) && function_exists('audit_log')) {
+        try {
+            audit_log($pdo, 'ACCESS_DENIED', 'seguridad', null, null, [
+                'uri' => $_SERVER['REQUEST_URI'] ?? '',
+                'rol_id' => $_SESSION['rol_id'] ?? null,
+                'ip' => $_SERVER['REMOTE_ADDR'] ?? ''
+            ]);
+        } catch (Throwable $e) {}
+    }
+    http_response_code(403);
+    if ($is_api) {
+        if (ob_get_level()) { ob_clean(); }
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['success' => false, 'error' => 'Acceso denegado: tu perfil no tiene permisos para esta operación.']);
+        exit();
+    }
+    header("Location: home.php");
+    exit();
 }
 
 // Roles ID (NUEVA ESTRUCTURA):

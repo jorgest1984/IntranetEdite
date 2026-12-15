@@ -10,9 +10,10 @@
  * @param string $from_name Nombre visible del remitente (opcional)
  * @param array $attachments Adjuntos (opcional)
  * @param bool $is_html Determina si se envía como HTML (por defecto true)
+ * @param array|string $cc Correos en copia (opcional)
  * @return bool True si se envió correctamente, False en caso contrario
  */
-function send_smtp_email($to, $subject, $body, $from_name = 'Intranet Grupo EFP', $attachments = [], $is_html = true) {
+function send_smtp_email($to, $subject, $body, $from_name = 'Intranet Grupo EFP', $attachments = [], $is_html = true, $cc = [], $reply_to = '') {
     $host = 'ssl://grupoefp.es';
     $port = 465;
     $user = 'admingrupoefp@grupoefp.es';
@@ -69,6 +70,23 @@ function send_smtp_email($to, $subject, $body, $from_name = 'Intranet Grupo EFP'
         $write("RCPT TO:<" . $to . ">");
         $read();
 
+        // Normalizar destinatarios en copia (CC)
+        $ccList = [];
+        if (!empty($cc)) {
+            $rawCc = is_array($cc) ? $cc : explode(',', (string)$cc);
+            foreach ($rawCc as $ccItem) {
+                $ccClean = trim((string)$ccItem);
+                if ($ccClean !== '' && filter_var($ccClean, FILTER_VALIDATE_EMAIL) && strcasecmp($ccClean, trim((string)$to)) !== 0) {
+                    $ccList[strtolower($ccClean)] = $ccClean;
+                }
+            }
+        }
+        $ccList = array_values($ccList);
+        foreach ($ccList as $ccAddr) {
+            $write("RCPT TO:<" . $ccAddr . ">");
+            $read();
+        }
+
         $write("DATA");
         $read();
 
@@ -122,7 +140,13 @@ function send_smtp_email($to, $subject, $body, $from_name = 'Intranet Grupo EFP'
 
         // Cabeceras del mensaje
         $headers = "From: " . $encoded_from_name . " <" . $from_email . ">\r\n";
+        if (!empty($reply_to) && filter_var(trim($reply_to), FILTER_VALIDATE_EMAIL)) {
+            $headers .= "Reply-To: <" . trim($reply_to) . ">\r\n";
+        }
         $headers .= "To: <" . $to . ">\r\n";
+        if (!empty($ccList)) {
+            $headers .= "Cc: " . implode(', ', array_map(function($e) { return "<$e>"; }, $ccList)) . "\r\n";
+        }
         $headers .= "Subject: " . $encoded_subject . "\r\n";
         $headers .= "MIME-Version: 1.0\r\n";
 

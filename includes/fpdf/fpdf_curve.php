@@ -1,7 +1,7 @@
 <?php
-require_once('fpdf.php');
+require_once(__DIR__ . '/fpdf_protection.php');
 
-class PDF_Curve extends FPDF {
+class PDF_Curve extends FPDF_Protection {
     function Curve($x0, $y0, $x1, $y1, $x2, $y2, $x3, $y3, $style='') {
         $op = $this->_getDrawStyle($style);
         $this->_out(sprintf('%.2F %.2F m', $x0*$this->k, ($this->h-$y0)*$this->k));
