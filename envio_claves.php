@@ -32,8 +32,20 @@ if ($ha_buscado) {
         $params[] = '%' . trim($_GET['curso']) . '%';
     }
     if (!empty($_GET['grupo'])) {
-        $where[] = "g.numero_grupo LIKE ?";
-        $params[] = '%' . trim($_GET['grupo']) . '%';
+        $gRaw = trim($_GET['grupo']);
+        $gNum = ltrim(strtoupper($gRaw), 'G');
+        $where[] = "(g.numero_grupo = ? OR g.numero_grupo = ? OR g.numero_grupo = ?)";
+        $params[] = $gRaw;
+        $params[] = $gNum;
+        $params[] = 'G' . $gNum;
+    }
+    // Por defecto no mezclar grupos anteriores ya finalizados
+    if (empty($_GET['incluir_finalizados'])) {
+        $where[] = "(g.fecha_fin IS NULL OR g.fecha_fin >= CURDATE())";
+        $where[] = "UPPER(COALESCE(g.situacion, '')) NOT IN ('FINALIZADO', 'FINALIZADA', 'CERRADO', 'CERRADA', 'CANCELADO', 'CANCELADA', 'ANULADO', 'ANULADA')";
+        if (empty($_GET['estado'])) {
+            $where[] = "UPPER(COALESCE(m.estado, '')) NOT IN ('FINALIZADO', 'FINALIZADA', 'BAJA', 'ABANDONO', 'CANCELADA', 'ANULADA')";
+        }
     }
     if (!empty($_GET['plan'])) {
         $where[] = "af.plan_id = ?";

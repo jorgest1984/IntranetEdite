@@ -2,6 +2,9 @@
 // editar_af.php
 require_once 'includes/auth.php';
 require_once 'includes/config.php';
+require_once 'includes/MixtaHelper.php';
+
+MixtaHelper::ensureSchema($pdo);
 
 if (!has_permission([ROLE_ADMIN, ROLE_TUTOR, ROLE_COORD, ROLE_PRACTICAS])) {
     header("Location: home.php");
@@ -58,15 +61,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = "Error de seguridad (CSRF). Por favor, refresque la página e inténtelo de nuevo.";
         file_put_contents(__DIR__ . '/uploads/save_log.txt', "CSRF FAILED! POST token: '$csrf_token', SESSION token: '" . ($_SESSION['csrf_token'] ?? '') . "'");
     } else {
-        $fields = ['num_accion', 'duracion', 'modalidad', 'prioridad', 'estado', 'familia_profesional', 'objetivos', 'contenidos', 'contenidos_breves', 'notas_gestion'];
+        $fields = ['num_accion', 'duracion', 'p', 't', 'modalidad', 'prioridad', 'estado', 'familia_profesional', 'objetivos', 'contenidos', 'contenidos_breves', 'notas_gestion'];
+        $modalidadNorm = MixtaHelper::normalizarModalidad($_POST['modalidad'] ?? 'Teleformación');
+        $durVal = (isset($_POST['duracion']) && is_numeric(trim($_POST['duracion']))) ? (float)$_POST['duracion'] : 0;
+        $pVal = (isset($_POST['p']) && is_numeric(trim($_POST['p']))) ? (float)$_POST['p'] : 0;
+        $tVal = (isset($_POST['t']) && is_numeric(trim($_POST['t']))) ? (float)$_POST['t'] : 0;
+        if ($modalidadNorm === 'Presencial') {
+            $pVal = $durVal;
+            $tVal = 0;
+        } elseif ($modalidadNorm === 'Teleformación' || $modalidadNorm === 'Aula Virtual') {
+            $pVal = 0;
+            $tVal = $durVal;
+        }
         $data = [];
         $sql = "UPDATE acciones_formativas SET ";
         $sets = [];
         foreach ($fields as $f) {
             $sets[] = "$f = ?";
-            $val = $_POST[$f] ?? '';
-            if (in_array($f, ['num_accion', 'duracion'])) {
+            if ($f === 'modalidad') {
+                $val = $modalidadNorm;
+            } elseif ($f === 'duracion') {
+                $val = $durVal;
+            } elseif ($f === 'p') {
+                $val = $pVal;
+            } elseif ($f === 't') {
+                $val = $tVal;
+            } elseif ($f === 'num_accion') {
                 $val = (isset($_POST[$f]) && is_numeric(trim($_POST[$f]))) ? (int)$_POST[$f] : 0;
+            } else {
+                $val = $_POST[$f] ?? '';
             }
             $data[] = $val;
         }
@@ -179,19 +202,59 @@ if (!$af) die("No se encontró la Acción Formativa");
             <form method="POST" enctype="multipart/form-data">
                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '') ?>">
                 <div class="form-grid">
+                    <?php $modActual = MixtaHelper::normalizarModalidad($af['modalidad'] ?? 'Teleformación'); ?>
                     <div class="form-group">
-                        <label>Duración (Horas)</label>
-                        <input type="number" name="duracion" class="form-control" value="<?= $af['duracion'] ?>" required>
+                        <label>Duración Total (Horas)</label>
+                        <input type="number" name="duracion" id="edit_af_duracion" class="form-control" value="<?= htmlspecialchars($af['duracion']) ?>" step="0.5" min="0" required>
                     </div>
                     <div class="form-group">
                         <label>Modalidad</label>
-                        <select name="modalidad" class="form-control">
-                            <option value="TELEFORMACIÓN" <?= $af['modalidad'] == 'TELEFORMACIÓN' ? 'selected' : '' ?>>TELEFORMACIÓN</option>
-                            <option value="PRESENCIAL" <?= $af['modalidad'] == 'PRESENCIAL' ? 'selected' : '' ?>>PRESENCIAL</option>
-                            <option value="MIXTA" <?= $af['modalidad'] == 'MIXTA' ? 'selected' : '' ?>>MIXTA</option>
-                            <option value="AULA VIRTUAL" <?= $af['modalidad'] == 'AULA VIRTUAL' ? 'selected' : '' ?>>AULA VIRTUAL</option>
+                        <select name="modalidad" id="edit_af_modalidad" class="form-control">
+                            <option value="Teleformación" <?= $modActual === 'Teleformación' ? 'selected' : '' ?>>Teleformación</option>
+                            <option value="Presencial" <?= $modActual === 'Presencial' ? 'selected' : '' ?>>Presencial</option>
+                            <option value="Mixta" <?= $modActual === 'Mixta' ? 'selected' : '' ?>>Mixta (Presencial + Teleformación)</option>
+                            <option value="Aula Virtual" <?= $modActual === 'Aula Virtual' ? 'selected' : '' ?>>Aula Virtual</option>
                         </select>
                     </div>
+                    <div id="edit_af_mixta_box" class="form-group full-width" style="<?= $modActual === 'Mixta' ? '' : 'display:none;' ?> background:#f0f9ff; border:1px solid #bae6fd; border-radius:12px; padding:14px 16px;">
+                        <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:15px; align-items:end;">
+                            <div>
+                                <label style="color:#0369a1;">Horas Presenciales (P)</label>
+                                <input type="number" name="p" id="edit_af_p" class="form-control" value="<?= htmlspecialchars($af['p'] ?? 0) ?>" step="0.5" min="0">
+                            </div>
+                            <div>
+                                <label style="color:#0f766e;">Horas Teleformación (T)</label>
+                                <input type="number" name="t" id="edit_af_t" class="form-control" value="<?= htmlspecialchars($af['t'] ?? 0) ?>" step="0.5" min="0">
+                            </div>
+                            <div id="edit_af_mixta_aviso" style="font-size:0.82rem;"></div>
+                        </div>
+                    </div>
+                    <script>
+                    (function(){
+                        const mod = document.getElementById('edit_af_modalidad');
+                        const box = document.getElementById('edit_af_mixta_box');
+                        const dur = document.getElementById('edit_af_duracion');
+                        const p = document.getElementById('edit_af_p');
+                        const t = document.getElementById('edit_af_t');
+                        const aviso = document.getElementById('edit_af_mixta_aviso');
+                        function refresh(){
+                            const isMixta = mod.value === 'Mixta';
+                            box.style.display = isMixta ? 'block' : 'none';
+                            if (isMixta) {
+                                const d = parseFloat(dur.value)||0, pv = parseFloat(p.value)||0, tv = parseFloat(t.value)||0;
+                                const s = Math.round((pv+tv)*100)/100;
+                                aviso.innerHTML = Math.abs(s-d) > 0.01
+                                    ? `<span style="color:#b45309;font-weight:600;">⚠ P+T = ${s}h (Duración: ${d}h). Puedes guardar igualmente.</span>`
+                                    : `<span style="color:#059669;font-weight:600;">✓ Suma P+T cuadra (${d}h).</span>`;
+                            }
+                        }
+                        mod.addEventListener('change', refresh);
+                        dur.addEventListener('input', refresh);
+                        p.addEventListener('input', refresh);
+                        t.addEventListener('input', refresh);
+                        refresh();
+                    })();
+                    </script>
                     <div class="form-group">
                         <label>Prioridad</label>
                         <select name="prioridad" class="form-control">

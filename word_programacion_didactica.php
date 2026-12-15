@@ -2,6 +2,8 @@
 // word_programacion_didactica.php
 require_once 'includes/auth.php';
 require_once 'includes/config.php';
+require_once 'includes/MixtaHelper.php';
+MixtaHelper::ensureSchema($pdo);
 
 if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_ADMINISTRATIVO])) {
     header("Location: dashboard.php");
@@ -17,8 +19,8 @@ if (!$grupo_id) {
 try {
     $stmt = $pdo->prepare("
         SELECT 
-            g.numero_grupo, g.fecha_inicio, g.fecha_fin,
-            af.num_accion, af.objetivos_especificos, af.contenidos, af.objetivos,
+            g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.modalidad, g.horas_presenciales, g.horas_teleformacion,
+            af.num_accion, af.objetivos_especificos, af.contenidos, af.objetivos, af.modalidad as af_modalidad, af.p as af_p, af.t as af_t,
             conv.codigo_expediente, 
             af.abreviatura as curso_codigo, af.titulo as curso_titulo, af.duracion
         FROM grupos g
@@ -42,6 +44,14 @@ $expediente = strtoupper(htmlspecialchars($data['codigo_expediente'] ?? ''));
 $accion = htmlspecialchars($data['num_accion'] ?? '');
 $grupo = htmlspecialchars($data['numero_grupo'] ?? '');
 $duracion = htmlspecialchars($data['duracion'] ?? '');
+$objProg = MixtaHelper::getHorasObjetivo($data, [
+    'modalidad' => $data['af_modalidad'] ?? '',
+    'duracion' => (float)($data['duracion'] ?? 0),
+    'p' => $data['af_p'] ?? 0,
+    't' => $data['af_t'] ?? 0,
+]);
+$modalidadProg = $objProg['modalidad'];
+$esMixtaProg = $objProg['es_mixta'];
 
 $fechaInicio = $data['fecha_inicio'] ? date('d/m/Y', strtotime($data['fecha_inicio'])) : '';
 $fechaFin = $data['fecha_fin'] ? date('d/m/Y', strtotime($data['fecha_fin'])) : '';
@@ -152,16 +162,30 @@ echo "<ul><li>Foros</li><li>Tablón de anuncios</li><li>Correo electrónico</li>
 echo "</td>";
 
 echo "<td colspan='2'>";
-echo "Esta especialidad formativa de modalidad teleformación se desarrolla a través de un Entorno Virtual de Aprendizaje (Aula virtual) que se encuentra alojado en el siguiente dominio:<br><br>";
-echo "Su funcionamiento:<br>24 horas al día, los 7 días de la semana<br><br>";
-echo "Dentro del Aula virtual encontrará el siguiente equipamiento:<br>";
+if ($esMixtaProg) {
+    $hpTxt = MixtaHelper::formatHoras($objProg['presenciales']);
+    $htTxt = MixtaHelper::formatHoras($objProg['teleformacion']);
+    echo "Esta especialidad formativa se imparte en <strong>modalidad mixta</strong>, combinando <strong>{$hpTxt} horas presenciales</strong> en aula y <strong>{$htTxt} horas de teleformación</strong> a través del Entorno Virtual de Aprendizaje (Aula virtual).<br><br>";
+    echo "Parte presencial: sesiones formativas y prácticas guiadas por el docente en el centro asignado según calendario.<br>";
+    echo "Parte teleformación: acceso al Aula virtual 24 horas al día, los 7 días de la semana.<br><br>";
+} elseif ($modalidadProg === 'Presencial') {
+    echo "Esta especialidad formativa se imparte en <strong>modalidad presencial</strong> en aula equipada del centro de formación, con seguimiento directo del docente.<br><br>";
+} else {
+    echo "Esta especialidad formativa de modalidad teleformación se desarrolla a través de un Entorno Virtual de Aprendizaje (Aula virtual) que se encuentra alojado en el siguiente dominio:<br><br>";
+    echo "Su funcionamiento:<br>24 horas al día, los 7 días de la semana<br><br>";
+}
+echo "Equipamiento y documentación para el alumno:<br>";
 echo "<ul>";
-echo "<li>El contenido de la formación que se va a impartir se encuentra en formato SCORM.</li>";
-echo "<li>Documentación para el alumno en formato electrónico:<br>";
+if ($modalidadProg !== 'Presencial') {
+    echo "<li>El contenido de la formación online se encuentra en formato SCORM en el Aula Virtual.</li>";
+}
+echo "<li>Documentación para el alumno:<br>";
 echo "  <ul>";
 echo "  <li>Hoja de bienvenida</li>";
 echo "  <li>Guía Didáctica del alumno</li>";
-echo "  <li>Guía de usuario del aula virtual</li>";
+if ($modalidadProg !== 'Presencial') {
+    echo "  <li>Guía de usuario del aula virtual</li>";
+}
 echo "  <li>Recibí material</li>";
 echo "  </ul>";
 echo "</li>";

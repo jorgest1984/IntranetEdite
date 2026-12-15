@@ -16,9 +16,84 @@ if (!$id) {
     exit();
 }
 
-// 1. Obtener datos del alumno
+// 0. Migración automática: Asegurar que todas las columnas del Anexo I existan en `alumnos` y `empresas`
+try {
+    $checkColumn = $pdo->query("SHOW COLUMNS FROM `documentos_alumno` LIKE 'accion_id'")->fetch();
+    if (!$checkColumn) {
+        $pdo->exec("ALTER TABLE `documentos_alumno` ADD COLUMN `accion_id` INT(11) DEFAULT NULL AFTER `usuario_id`");
+    }
+    $alColsExisting = $pdo->query("SHOW COLUMNS FROM `alumnos`")->fetchAll(PDO::FETCH_COLUMN);
+    $anexoAlumnoCols = [
+        'foto'                        => "VARCHAR(255) DEFAULT NULL",
+        'discapacidad'                => "TINYINT(1) DEFAULT 0",
+        'estudios'                    => "VARCHAR(150) DEFAULT NULL",
+        'otra_titulacion'             => "VARCHAR(100) DEFAULT NULL",
+        'otra_titulacion_especificar' => "VARCHAR(150) DEFAULT NULL",
+        'grupo_cotizacion'            => "VARCHAR(50) DEFAULT NULL",
+        'categoria_profesional'       => "VARCHAR(100) DEFAULT NULL",
+        'area_funcional'              => "VARCHAR(100) DEFAULT NULL",
+        'ocupacion_cno'               => "VARCHAR(10) DEFAULT NULL",
+        'situacion_laboral'           => "VARCHAR(100) DEFAULT NULL",
+        'situacion_laboral_codigo'    => "VARCHAR(20) DEFAULT NULL",
+        'entidad_trabaja'             => "VARCHAR(255) DEFAULT NULL",
+        'empresa_razon_social'        => "VARCHAR(255) DEFAULT NULL",
+        'empresa_cif'                 => "VARCHAR(50) DEFAULT NULL",
+        'empresa_tamano'              => "VARCHAR(50) DEFAULT NULL",
+        'empresa_sector'              => "VARCHAR(200) DEFAULT NULL",
+        'empresa_convenio'            => "VARCHAR(255) DEFAULT NULL",
+        'empresa_domicilio'           => "VARCHAR(255) DEFAULT NULL",
+        'empresa_localidad'           => "VARCHAR(150) DEFAULT NULL",
+        'empresa_cp'                  => "VARCHAR(20) DEFAULT NULL",
+        'anexo_expediente'            => "VARCHAR(100) DEFAULT NULL",
+        'anexo_sector_programa'       => "VARCHAR(200) DEFAULT NULL",
+        'anexo_entidad_solicitante'   => "VARCHAR(200) DEFAULT NULL",
+        'anexo_accion_formativa'      => "VARCHAR(255) DEFAULT NULL",
+        'anexo_lugar_firma'           => "VARCHAR(150) DEFAULT NULL",
+        'anexo_dia_firma'             => "VARCHAR(10) DEFAULT NULL",
+        'anexo_mes_firma'             => "VARCHAR(40) DEFAULT NULL",
+        'anexo_anio_firma'            => "VARCHAR(10) DEFAULT NULL",
+        'anexo_fecha_firma'           => "DATE DEFAULT NULL",
+        'anexo_firmado'               => "TINYINT(1) DEFAULT 1",
+        'anexo_csv'                   => "VARCHAR(150) DEFAULT NULL",
+        'anexo_firmante'              => "VARCHAR(255) DEFAULT NULL"
+    ];
+    foreach ($anexoAlumnoCols as $cName => $cDef) {
+        if (!in_array($cName, $alColsExisting)) {
+            $pdo->exec("ALTER TABLE `alumnos` ADD COLUMN `$cName` $cDef");
+        }
+    }
+
+    $empColsExisting = $pdo->query("SHOW COLUMNS FROM `empresas`")->fetchAll(PDO::FETCH_COLUMN);
+    $anexoEmpresaCols = [
+        'cif'                 => "VARCHAR(50) DEFAULT NULL",
+        'domicilio'           => "VARCHAR(255) DEFAULT NULL",
+        'localidad'           => "VARCHAR(150) DEFAULT NULL",
+        'cp'                  => "VARCHAR(20) DEFAULT NULL",
+        'tamano_empresa'      => "VARCHAR(50) DEFAULT NULL",
+        'sector_actividad'    => "VARCHAR(200) DEFAULT NULL",
+        'convenio_aplicacion' => "VARCHAR(255) DEFAULT NULL"
+    ];
+    foreach ($anexoEmpresaCols as $cName => $cDef) {
+        if (!in_array($cName, $empColsExisting)) {
+            $pdo->exec("ALTER TABLE `empresas` ADD COLUMN `$cName` $cDef");
+        }
+    }
+} catch (Exception $e) {
+    // Ignorar errores silenciosamente en producción
+}
+
+// 1. Obtener datos del alumno combinando los campos directos de `alumnos` y los de `empresas`
 $stmt = $pdo->prepare("
-    SELECT a.*, e.nombre as empresa_nombre, e.domicilio as empresa_domicilio, e.cp as empresa_cp, e.tamano_empresa as empresa_tamano, e.sector_actividad as empresa_sector, e.convenio_aplicacion as empresa_convenio 
+    SELECT a.*,
+           COALESCE(NULLIF(a.entidad_trabaja, ''), NULLIF(a.empresa_razon_social, ''), e.nombre) as empresa_nombre,
+           COALESCE(NULLIF(a.empresa_razon_social, ''), e.nombre, a.entidad_trabaja) as empresa_razon_social_val,
+           COALESCE(NULLIF(a.empresa_cif, ''), e.cif) as empresa_cif,
+           COALESCE(NULLIF(a.empresa_domicilio, ''), e.domicilio, a.centro_trabajo) as empresa_domicilio,
+           COALESCE(NULLIF(a.empresa_localidad, ''), e.localidad) as empresa_localidad,
+           COALESCE(NULLIF(a.empresa_cp, ''), e.cp) as empresa_cp,
+           COALESCE(NULLIF(a.empresa_tamano, ''), e.tamano_empresa) as empresa_tamano,
+           COALESCE(NULLIF(a.empresa_sector, ''), e.sector_actividad) as empresa_sector,
+           COALESCE(NULLIF(a.empresa_convenio, ''), e.convenio_aplicacion) as empresa_convenio
     FROM alumnos a 
     LEFT JOIN empresas e ON a.ultima_empresa_id = e.id 
     WHERE a.id = ?
@@ -28,20 +103,6 @@ $alumno = $stmt->fetch();
 
 if (!$alumno) {
     die("Alumno no encontrado.");
-}
-
-// Migración automática: Añadir columnas si no existen
-try {
-    $checkColumn = $pdo->query("SHOW COLUMNS FROM `documentos_alumno` LIKE 'accion_id'")->fetch();
-    if (!$checkColumn) {
-        $pdo->exec("ALTER TABLE `documentos_alumno` ADD COLUMN `accion_id` INT(11) DEFAULT NULL AFTER `usuario_id`");
-    }
-    $checkColumnFoto = $pdo->query("SHOW COLUMNS FROM `alumnos` LIKE 'foto'")->fetch();
-    if (!$checkColumnFoto) {
-        $pdo->exec("ALTER TABLE `alumnos` ADD COLUMN `foto` VARCHAR(255) DEFAULT NULL AFTER `teams`");
-    }
-} catch (Exception $e) {
-    // Ignorar errores silenciosamente en producción
 }
 
 // Cargar Acciones Formativas en las que el alumno está inscrito (para clasificar y agrupar documentos)
@@ -83,10 +144,10 @@ $stmtMatriculas = $pdo->prepare("
            u_tutor.nombre as tutor_nombre, u_tutor.apellidos as tutor_apellidos,
            COALESCE(af.modalidad, g.modalidad) as modalidad_real
     FROM matriculas m
-    LEFT JOIN convocatorias c ON m.convocatoria_id = c.id
-    LEFT JOIN planes p ON c.id = p.convocatoria_id
     LEFT JOIN grupos g ON m.grupo_id = g.id
     LEFT JOIN acciones_formativas af ON g.accion_id = af.id
+    LEFT JOIN planes p ON p.id = COALESCE(af.plan_id, (SELECT pl.id FROM planes pl WHERE pl.convocatoria_id = m.convocatoria_id ORDER BY pl.id ASC LIMIT 1))
+    LEFT JOIN convocatorias c ON c.id = COALESCE(m.convocatoria_id, p.convocatoria_id)
     LEFT JOIN cursos cu ON af.curso_id = cu.id
     LEFT JOIN usuarios u_tutor ON g.tutor_id = u_tutor.id
     LEFT JOIN alumnos a ON m.alumno_id = a.id
@@ -183,7 +244,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
         if (!empty($foundMUser['id'])) {
             $muid = (int)$foundMUser['id'];
         } else {
-            $pass = !empty($alumno['plat_clave']) ? $alumno['plat_clave'] : ("Edite" . (!empty($cleanDni) ? $cleanDni : substr(md5(time()), 0, 6)) . "!");
+            $pass = MoodleAPI::ensureStrongPassword($alumno['plat_clave'] ?? '', $cleanDni ?: $username);
             $newUsers = $moodle->createUser(
                 $username,
                 $pass,
@@ -281,8 +342,15 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
 
 // Acción: Actualizar Datos Personales
 if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['action'] == 'update_personales') {
-    file_put_contents(__DIR__ . '/uploads/post_debug.txt', print_r($_POST, true));
+    @file_put_contents(__DIR__ . '/uploads/post_debug.txt', print_r($_POST, true));
     try {
+        if (isset($_POST['empresa_actual_txt']) && !isset($_POST['entidad_trabaja'])) {
+            $_POST['entidad_trabaja'] = $_POST['empresa_actual_txt'];
+        }
+        if (!empty($_POST['empresa_domicilio']) && empty($_POST['centro_trabajo'])) {
+            $_POST['centro_trabajo'] = $_POST['empresa_domicilio'];
+        }
+
         $fields = [
             'nombre', 'primer_apellido', 'segundo_apellido', 'dni', 'comercial_id',
             'bloqueado', 'restringido', 'baja', 'alias', 'fecha_nacimiento',
@@ -296,7 +364,13 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
             'plat_usuario', 'plat_clave', 'pref_presencial',
             'modulacion', 'horarios', 'observaciones',
             'discapacidad', 'grupo_cotizacion', 'categoria_profesional', 'area_funcional',
-            'ocupacion_cno', 'situacion_laboral', 'situacion_laboral_codigo'
+            'ocupacion_cno', 'situacion_laboral', 'situacion_laboral_codigo',
+            'otra_titulacion', 'otra_titulacion_especificar',
+            'entidad_trabaja', 'empresa_razon_social', 'empresa_cif', 'empresa_tamano',
+            'empresa_sector', 'empresa_convenio', 'empresa_domicilio', 'empresa_localidad', 'empresa_cp',
+            'anexo_expediente', 'anexo_sector_programa', 'anexo_entidad_solicitante', 'anexo_accion_formativa',
+            'anexo_lugar_firma', 'anexo_dia_firma', 'anexo_mes_firma', 'anexo_anio_firma',
+            'anexo_fecha_firma', 'anexo_firmado', 'anexo_csv', 'anexo_firmante'
         ];
         
         // Procesar subida de foto de perfil
@@ -329,21 +403,16 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
             }
         }
 
-        // Procesar campo de texto libre para la empresa
-        if (isset($_POST['empresa_actual_txt'])) {
-            $empresa_txt = trim($_POST['empresa_actual_txt']);
-            if (empty($empresa_txt)) {
+        // Procesar campo de texto libre para la empresa (Entidad donde trabaja o Razón Social)
+        $empresa_txt = trim($_POST['empresa_actual_txt'] ?? ($_POST['entidad_trabaja'] ?? ''));
+        $razon_txt = trim($_POST['empresa_razon_social'] ?? '');
+        $emp_lookup_name = $razon_txt ?: $empresa_txt;
+        if (isset($_POST['empresa_actual_txt']) || isset($_POST['empresa_razon_social'])) {
+            if (empty($emp_lookup_name)) {
                 $_POST['ultima_empresa_id'] = null;
             } else {
-                $stmtEmp = $pdo->prepare("SELECT id FROM empresas WHERE LOWER(nombre) = LOWER(?) LIMIT 1");
-                $stmtEmp->execute([$empresa_txt]);
-                $empresa_id = $stmtEmp->fetchColumn();
-                
-                if (!$empresa_id) {
-                    $stmtIns = $pdo->prepare("INSERT INTO empresas (nombre) VALUES (?)");
-                    $stmtIns->execute([$empresa_txt]);
-                    $empresa_id = $pdo->lastInsertId();
-                }
+                require_once 'includes/empresa_helper.php';
+                $empresa_id = find_or_create_empresa($pdo, $emp_lookup_name, trim($_POST['empresa_cif'] ?? ''));
                 $_POST['ultima_empresa_id'] = $empresa_id;
             }
         }
@@ -355,7 +424,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
             $emp_params = [];
             
             $emp_fields_map = [
+                'cif' => 'empresa_cif',
                 'domicilio' => 'empresa_domicilio',
+                'localidad' => 'empresa_localidad',
                 'cp' => 'empresa_cp',
                 'tamano_empresa' => 'empresa_tamano',
                 'sector_actividad' => 'empresa_sector',
@@ -381,7 +452,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
             $set[] = "$f = ?";
             
             // Checkboxes
-            if (in_array($f, ['bloqueado', 'restringido', 'baja', 'enviar_emails', 'es_nuestro', 'discapacidad'])) {
+            if (in_array($f, ['bloqueado', 'restringido', 'baja', 'enviar_emails', 'es_nuestro', 'discapacidad', 'anexo_firmado'])) {
                 $val = isset($_POST[$f]) ? 1 : 0;
             } else {
                 $val = isset($_POST[$f]) ? trim($_POST[$f]) : null;
@@ -395,6 +466,22 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
         
         $st = $pdo->prepare("UPDATE alumnos SET " . implode(', ', $set) . " WHERE id = ?");
         $st->execute($params);
+
+        // Registrar auditoría detallada de los campos modificados (incluyendo cambios hechos por tutores)
+        $oldDiff = [];
+        $newDiff = [];
+        foreach ($fields as $idx => $f) {
+            $oldV = isset($alumno[$f]) ? (string)$alumno[$f] : '';
+            $newV = isset($params[$idx]) ? (string)$params[$idx] : '';
+            if ($oldV !== $newV) {
+                $oldDiff[$f] = $oldV;
+                $newDiff[$f] = $newV;
+            }
+        }
+        if (!empty($newDiff)) {
+            $newDiff['_alumno'] = trim(($alumno['nombre'] ?? '') . ' ' . ($alumno['primer_apellido'] ?? '') . ' (' . ($alumno['dni'] ?? '') . ')');
+            audit_log($pdo, 'ALUMNO_ACTUALIZADO', 'alumnos', $id, $oldDiff, $newDiff);
+        }
         
         header("Location: ficha_alumno.php?id=$id&tab=personales&success=1");
         exit();
@@ -612,6 +699,51 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
         exit();
     } catch (Exception $e) {
         $error = "Error al dar de baja la inscripción: " . $e->getMessage();
+    }
+}
+
+// Cargar historial de llamadas del alumno (interconectado con comerciales_llamadas.php y ficha_llamada.php)
+$can_manage_llamadas = has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL]);
+$llamadas_alumno = [];
+if ($can_manage_llamadas) {
+    // Permitir eliminar llamada desde la ficha del alumno
+    if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['action'] == 'delete_llamada_alumno') {
+        try {
+            $llamada_id = (int)($_POST['llamada_id'] ?? 0);
+            if ($llamada_id > 0) {
+                $stmtChk = $pdo->prepare("SELECT usuario_id FROM tutorias_seguimiento WHERE id = ? AND alumno_id = ?");
+                $stmtChk->execute([$llamada_id, $id]);
+                $owner_id = $stmtChk->fetchColumn();
+                $is_comercial_only = has_permission([ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL]) && !has_permission([ROLE_ADMIN, ROLE_COORD]);
+                if ($owner_id !== false && ($owner_id == $_SESSION['user_id'] || !$is_comercial_only)) {
+                    $pdo->prepare("DELETE FROM tutorias_seguimiento WHERE id = ? AND alumno_id = ?")->execute([$llamada_id, $id]);
+                    header("Location: ficha_alumno.php?id=$id&tab=llamadas&call_deleted=1");
+                    exit();
+                } else {
+                    $error = "No tienes permiso para eliminar esta llamada.";
+                }
+            }
+        } catch (Exception $e) {
+            $error = "Error al eliminar la llamada: " . $e->getMessage();
+        }
+    }
+
+    try {
+        $stmtLlamadas = $pdo->prepare("
+            SELECT ts.*, u.nombre as comercial_nombre, u.apellidos as comercial_apellidos,
+                   c.nombre_largo as curso_nombre, e.nombre as empresa_nombre
+            FROM tutorias_seguimiento ts
+            LEFT JOIN usuarios u ON ts.usuario_id = u.id
+            LEFT JOIN cursos c ON ts.curso_id = c.id
+            LEFT JOIN empresas e ON ts.empresa_id = e.id
+            WHERE ts.alumno_id = ?
+            ORDER BY ts.fecha DESC, ts.hora DESC, ts.id DESC
+            LIMIT 100
+        ");
+        $stmtLlamadas->execute([$id]);
+        $llamadas_alumno = $stmtLlamadas->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $llamadas_alumno = [];
     }
 }
 ?>
@@ -843,13 +975,83 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
             background: #f8fafc;
         }
 
-        /* Layout for profile photo and fields */
+        /* Layout apilado: foto centrada arriba + ficha personal a ancho completo */
         .student-profile-layout {
-            display: grid;
-            grid-template-columns: 280px 1fr;
-            gap: 2rem;
-            align-items: stretch;
-            margin-bottom: 2rem;
+            display: flex;
+            flex-direction: column;
+            gap: 1.25rem;
+            margin-bottom: 1.5rem;
+        }
+        .student-photo-banner {
+            background: linear-gradient(180deg, rgba(37, 99, 235, 0.05) 0%, var(--v2-surface, #ffffff) 100%) !important;
+            border: 1px solid var(--v2-border, #e2e8f0) !important;
+            border-radius: 18px !important;
+            padding: 1.4rem 1.5rem !important;
+            margin-bottom: 0 !important;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+            gap: 10px;
+        }
+        .student-photo-actions {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 4px;
+        }
+        .card-section-premium .form-grid {
+            align-items: end !important;
+            gap: 0.9rem 1rem !important;
+        }
+        .card-section-premium .form-group-custom {
+            min-width: 0;
+        }
+        .card-section-premium .form-group-custom label {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-size: 0.72rem !important;
+            margin-bottom: 5px !important;
+        }
+        .card-section-premium .form-control-edit {
+            width: 100% !important;
+            min-height: 40px !important;
+            box-sizing: border-box !important;
+        }
+        .alu-flags-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+        }
+        .alu-flag-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 14px;
+            border-radius: 11px;
+            border: 1.5px solid var(--v2-border-strong, #cbd5e1);
+            background: var(--v2-surface-2, #f8fafc);
+            font-size: 0.78rem;
+            font-weight: 700;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: all 0.18s ease;
+            user-select: none;
+        }
+        .alu-flag-pill input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            margin: 0;
+            cursor: pointer;
+            accent-color: #2563eb;
+        }
+        .alu-flag-pill:hover {
+            border-color: #2563eb;
+            transform: translateY(-1px);
         }
 
         /* ==========================================================================
@@ -1016,12 +1218,18 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
             <button class="tab-btn <?= $active_tab == 'inscripciones' ? 'active' : '' ?>" onclick="location.href='?id=<?= $id ?>&tab=inscripciones'">Cursos / Inscripciones</button>
             <button class="tab-btn <?= $active_tab == 'envio_claves' ? 'active' : '' ?>" onclick="location.href='?id=<?= $id ?>&tab=envio_claves'">Envío de Claves</button>
             <button class="tab-btn <?= $active_tab == 'documentacion' ? 'active' : '' ?>" onclick="location.href='?id=<?= $id ?>&tab=documentacion'">Documentación</button>
+            <?php if ($can_manage_llamadas): ?>
+            <button class="tab-btn <?= $active_tab == 'llamadas' ? 'active' : '' ?>" onclick="location.href='?id=<?= $id ?>&tab=llamadas'">
+                <i class="fas fa-phone-alt" style="margin-right: 6px; font-size: 0.8rem;"></i>Llamadas<?= count($llamadas_alumno) > 0 ? ' (' . count($llamadas_alumno) . ')' : '' ?>
+            </button>
+            <?php endif; ?>
         </nav>
 
         <div class="tab-panel">
             <?php if (isset($_GET['success']) && $active_tab != 'inscripciones'): ?><div class="alert alert-success">Datos actualizados.</div><?php endif; ?>
             <?php if (isset($_GET['success_add'])): ?><div class="alert alert-success">¡Inscripción añadida correctamente!</div><?php endif; ?>
             <?php if (isset($_GET['success_delete'])): ?><div class="alert alert-success">Inscripción eliminada correctamente.</div><?php endif; ?>
+            <?php if (isset($_GET['call_deleted'])): ?><div class="alert alert-success">Llamada eliminada correctamente.</div><?php endif; ?>
             <?php if (isset($_GET['moodle_ok'])): ?><div class="alert alert-success">Sincronización con Moodle completada.</div><?php endif; ?>
             <?php if (isset($_GET['upload_success'])): ?><div class="alert alert-success">✓ Documento subido y clasificado correctamente.</div><?php endif; ?>
             <?php if (isset($error)): ?><div class="alert alert-error"><?= htmlspecialchars($error) ?></div><?php endif; ?>
@@ -1033,42 +1241,47 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                     <input type="hidden" name="action" value="update_personales">
                     
                     <div class="student-profile-layout">
-                        <!-- Columna Izquierda: Perfil / Foto -->
-                        <div>
-                            <!-- Foto de Perfil del Alumno -->
-                            <div class="card-section-premium" style="text-align: center; display: flex; flex-direction: column; align-items: center; padding: 2rem 1.5rem; margin-bottom: 0; height: 100%; justify-content: center; box-sizing: border-box;">
-                                <div class="avatar-wrapper" style="position: relative; width: 140px; height: 140px; border-radius: 50%; overflow: hidden; border: 4px solid var(--primary-color); background: #f8fafc; cursor: pointer; box-shadow: 0 8px 24px rgba(0,0,0,0.06); transition: transform 0.3s ease;">
-                                    <div id="avatar-preview" style="width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;">
-                                        <?php 
-                                        $foto_path = $alumno['foto'] ?? '';
-                                        if (!empty($foto_path) && file_exists(__DIR__ . '/' . $foto_path)) {
-                                            echo '<img src="' . htmlspecialchars($foto_path) . '" alt="Foto Alumno" style="width: 100%; height: 100%; object-fit: cover;">';
-                                        } else {
-                                            echo '<i class="fas fa-user-circle" style="font-size: 140px; color: #cbd5e1;"></i>';
-                                        }
-                                        ?>
-                                    </div>
-                                    <div class="avatar-upload-overlay" onclick="document.getElementById('foto').click();" style="position: absolute; inset: 0; background: rgba(0, 0, 0, 0.4); display: flex; flex-direction: column; align-items: center; justify-content: center; color: white; opacity: 0; transition: opacity 0.2s ease; font-size: 0.8rem; gap: 5px; backdrop-filter: blur(2px);">
-                                        <i class="fas fa-camera" style="font-size: 1.5rem;"></i>
-                                        <span>Cambiar Foto</span>
-                                    </div>
+                        <!-- Cabecera Centrada: Foto de Perfil del Alumno -->
+                        <div class="card-section-premium student-photo-banner">
+                            <div class="avatar-wrapper" style="position: relative; width: 118px; height: 118px; border-radius: 50%; overflow: hidden; border: 4px solid var(--primary-color); background: #f8fafc; cursor: pointer; box-shadow: 0 8px 24px rgba(37, 99, 235, 0.18); transition: transform 0.3s ease;">
+                                <div id="avatar-preview" style="width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;">
+                                    <?php 
+                                    $foto_path = $alumno['foto'] ?? '';
+                                    if (!empty($foto_path) && file_exists(__DIR__ . '/' . $foto_path)) {
+                                        echo '<img src="' . htmlspecialchars($foto_path) . '" alt="Foto Alumno" style="width: 100%; height: 100%; object-fit: cover;">';
+                                    } else {
+                                        echo '<i class="fas fa-user-circle" style="font-size: 118px; color: #cbd5e1;"></i>';
+                                    }
+                                    ?>
                                 </div>
-                                <input type="file" name="foto" id="foto" accept="image/*" style="display: none;" onchange="previewImage(this);">
-                                <div style="margin-top: 15px; text-align: center; width: 100%;">
-                                    <div style="display: flex; flex-direction: column; gap: 8px;">
-                                        <button type="button" onclick="document.getElementById('foto').click();" style="background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; padding: 7px 14px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;">
-                                            <i class="fas fa-upload"></i> Subir Foto
-                                        </button>
-                                        <button type="button" id="btnSyncFotoMoodleAlumno" onclick="syncFotoMoodle(<?= $id ?>, 'alumno')" style="background: #0284c7; color: white; border: 1px solid #0369a1; padding: 7px 12px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; box-shadow: 0 2px 4px rgba(2, 132, 199, 0.15);">
-                                            <i class="fas fa-sync-alt"></i> Actualizar foto de perfil en Moodle
-                                        </button>
-                                    </div>
-                                    <span style="font-size: 0.72rem; color: #64748b; display: block; margin-top: 8px;">Formatos: JPG, PNG, WEBP</span>
+                                <div class="avatar-upload-overlay" onclick="document.getElementById('foto').click();" style="position: absolute; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; align-items: center; justify-content: center; color: white; opacity: 0; transition: opacity 0.2s ease; font-size: 0.78rem; gap: 4px; backdrop-filter: blur(2px);">
+                                    <i class="fas fa-camera" style="font-size: 1.3rem;"></i>
+                                    <span>Cambiar</span>
                                 </div>
+                            </div>
+                            <input type="file" name="foto" id="foto" accept="image/*" style="display: none;" onchange="previewImage(this);">
+                            <div>
+                                <div style="font-size: 1.05rem; font-weight: 800; color: var(--v2-ink, #0f172a);">
+                                    <?= htmlspecialchars(trim(($alumno['nombre'] ?? '') . ' ' . ($alumno['primer_apellido'] ?? '') . ' ' . ($alumno['segundo_apellido'] ?? ''))) ?>
+                                </div>
+                                <?php if (!empty($alumno['dni'])): ?>
+                                    <div style="font-size: 0.8rem; color: var(--v2-muted, #64748b); font-family: var(--v2-font-mono, monospace); margin-top: 2px;">
+                                        <?= htmlspecialchars($alumno['dni']) ?>
+                                    </div>
+                                <?php endif; ?>
+                            </div>
+                            <div class="student-photo-actions">
+                                <button type="button" onclick="document.getElementById('foto').click();" style="background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; padding: 7px 15px; border-radius: 9px; font-size: 0.8rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">
+                                    <i class="fas fa-upload"></i> Subir Foto
+                                </button>
+                                <button type="button" id="btnSyncFotoMoodleAlumno" onclick="syncFotoMoodle(<?= $id ?>, 'alumno')" style="background: linear-gradient(135deg, #0284c7, #2563eb); color: white; border: none; padding: 7px 15px; border-radius: 9px; font-size: 0.8rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 4px 12px rgba(2, 132, 199, 0.28);">
+                                    <i class="fas fa-sync-alt"></i> Actualizar foto en Moodle
+                                </button>
+                                <span style="font-size: 0.72rem; color: var(--v2-muted, #64748b);">JPG, PNG, WEBP</span>
                             </div>
                         </div>
 
-                        <!-- Columna Derecha: Datos Personales -->
+                        <!-- Datos Personales (100% Ancho) -->
                         <div>
                             <!-- SECCIÓN 1: DATOS PERSONALES -->
                             <div class="card-section-premium" style="margin-bottom: 0; height: 100%; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between;">
@@ -1088,8 +1301,8 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                                             <input type="text" name="segundo_apellido" class="form-control-edit" value="<?= htmlspecialchars($alumno['segundo_apellido'] ?? '') ?>">
                                         </div>
                                         <div class="form-group-custom span-3">
-                                            <label class="label-red">NIF / NIE *</label>
-                                            <input type="text" name="dni" class="form-control-edit" value="<?= htmlspecialchars($alumno['dni'] ?? '') ?>" required>
+                                            <label>NIF / NIE</label>
+                                            <input type="text" name="dni" class="form-control-edit" value="<?= htmlspecialchars($alumno['dni'] ?? '') ?>">
                                         </div>
 
                                         <div class="form-group-custom span-4">
@@ -1128,21 +1341,36 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                                             </select>
                                         </div>
                                         <div class="form-group-custom span-3">
-                                            <label>Nivel de Estudios</label>
+                                            <label>Nivel de Estudios (Anexo I)</label>
                                             <select name="estudios" class="form-control-edit">
                                                 <option value="">---</option>
                                                 <?php 
                                                 $opcionesEstudios = [
-                                                    "0 - Sin titulación", "1 - Educación Primaria", "22 - Título de Graduado E.S.O. / E.G.B.", 
-                                                    "23 - Certificados de Profesionalidad Nivel 1", "24 - Certificados de Profesionalidad Nivel 2", 
-                                                    "25 - Certificados de Profesionalidad Nivel 3", "32 - Título de Bachillerato", 
-                                                    "33 - Título de Técnico o equivalente (FP Grado Medio)", "51 - Título de Técnico Superior o equivalente (FP Grado Superior)", 
-                                                    "61 - Título Universitario de Grado o equivalente", "71 - Título de Máster Universitario o equivalente", 
+                                                    "0 - Sin titulación",
+                                                    "1 - Educación Primaria",
+                                                    "22 - Título de Graduado E.S.O. / E.G.B.",
+                                                    "23 - Certificados de Profesionalidad Nivel 1",
+                                                    "24 - Certificados de Profesionalidad Nivel 2",
+                                                    "32 - Bachillerato",
+                                                    "33 - Enseñanzas de Formación Profesional de Grado Medio",
+                                                    "34 - Enseñanzas Profesionales de Música-danza",
+                                                    "38 - Formación Profesional Básica",
+                                                    "41 - Certificados de Profesionalidad Nivel 3",
+                                                    "51 - Enseñanzas de Formación Profesional de Grado Superior",
+                                                    "61 - Grados Universitarios de hasta 240 créditos",
+                                                    "62 - Diplomados Universitarios",
+                                                    "71 - Grados Universitarios de más 240 créditos",
+                                                    "72 - Licenciados o equivalentes",
+                                                    "73 - Másteres oficiales Universitarios",
+                                                    "74 - Especialidades en CC. Salud (residentes)",
                                                     "81 - Doctorado Universitario"
                                                 ];
+                                                $estActual = trim($alumno['estudios'] ?? '');
                                                 foreach ($opcionesEstudios as $est):
+                                                    $estCode = explode(' -', $est)[0];
+                                                    $isSel = ($estActual === $est || strpos($estActual, $estCode . ' -') === 0);
                                                 ?>
-                                                    <option value="<?= htmlspecialchars($est) ?>" <?= ($alumno['estudios'] ?? '') == $est ? 'selected' : '' ?>><?= htmlspecialchars($est) ?></option>
+                                                    <option value="<?= htmlspecialchars($est) ?>" <?= $isSel ? 'selected' : '' ?>><?= htmlspecialchars($est) ?></option>
                                                 <?php endforeach; ?>
                                             </select>
                                         </div>
@@ -1191,35 +1419,57 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                                             </select>
                                         </div>
                                         <div class="form-group-custom span-3">
-                                            <label>Cod. Sit. Laboral</label>
-                                            <input type="text" name="situacion_laboral_codigo" class="form-control-edit" placeholder="Ej: RG, FD, ERTE..." value="<?= htmlspecialchars($alumno['situacion_laboral_codigo'] ?? '') ?>">
+                                            <label>Cod. Sit. Laboral (1)</label>
+                                            <input type="text" name="situacion_laboral_codigo" class="form-control-edit" placeholder="Ej: RG, FD, ERTE, AU..." value="<?= htmlspecialchars($alumno['situacion_laboral_codigo'] ?? '') ?>">
+                                        </div>
+                                        <div class="form-group-custom span-3">
+                                            <label>Otra Titulación (Anexo I)</label>
+                                            <select name="otra_titulacion" class="form-control-edit">
+                                                <option value="">---</option>
+                                                <?php foreach([
+                                                    "PR - Carnet profesional / Profesiones Reguladas",
+                                                    "A1 - Nivel de idioma A1 del MCER",
+                                                    "A2 - Nivel de idioma A2 del MCER",
+                                                    "B1 - Nivel de idioma B1 del MCER",
+                                                    "B2 - Nivel de idioma B2 del MCER",
+                                                    "C1 - Nivel de idioma C1 del MCER",
+                                                    "C2 - Nivel de idioma C2 del MCER",
+                                                    "ZZ - Otra"
+                                                ] as $ot): ?>
+                                                    <option value="<?= htmlspecialchars($ot) ?>" <?= ($alumno['otra_titulacion'] ?? '') == $ot ? 'selected' : '' ?>><?= htmlspecialchars($ot) ?></option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                        </div>
+                                        <div class="form-group-custom span-3">
+                                            <label>Especificar Otra Tit. (ZZ)</label>
+                                            <input type="text" name="otra_titulacion_especificar" class="form-control-edit" placeholder="Especificar si marcó ZZ..." value="<?= htmlspecialchars($alumno['otra_titulacion_especificar'] ?? '') ?>">
                                         </div>
                                     </div>
                                 </div>
 
                                 <!-- Fila inferior de Checkboxes de Control -->
-                                <div style="border-top: 1px solid var(--border-color); padding-top: 1.25rem; margin-top: 1.25rem;">
-                                    <div class="form-grid">
-                                        <div class="checkbox-group-custom span-3" style="padding-top: 0;">
+                                <div style="border-top: 1px solid var(--v2-border, var(--border-color)); padding-top: 1.15rem; margin-top: 1.25rem;">
+                                    <div class="alu-flags-row">
+                                        <label class="alu-flag-pill" for="bloqueado" style="color: #dc2626;">
                                             <input type="checkbox" name="bloqueado" id="bloqueado" <?= ($alumno['bloqueado'] ?? 0) ? 'checked' : '' ?>>
-                                            <label for="bloqueado" style="color: #ef4444; cursor: pointer;">🚫 BLOQUEADO</label>
-                                        </div>
-                                        <div class="checkbox-group-custom span-3" style="padding-top: 0;">
+                                            <span>🚫 BLOQUEADO</span>
+                                        </label>
+                                        <label class="alu-flag-pill" for="restringido" style="color: #d97706;">
                                             <input type="checkbox" name="restringido" id="restringido" <?= ($alumno['restringido'] ?? 0) ? 'checked' : '' ?>>
-                                            <label for="restringido" style="color: #f59e0b; cursor: pointer;">⚠️ RESTRINGIDO</label>
-                                        </div>
-                                        <div class="checkbox-group-custom span-3" style="padding-top: 0;">
+                                            <span>⚠️ RESTRINGIDO</span>
+                                        </label>
+                                        <label class="alu-flag-pill" for="baja" style="color: #475569;">
                                             <input type="checkbox" name="baja" id="baja" <?= ($alumno['baja'] ?? 0) ? 'checked' : '' ?>>
-                                            <label for="baja" style="color: #64748b; cursor: pointer;">📉 BAJA</label>
-                                        </div>
-                                        <div class="checkbox-group-custom span-3" style="padding-top: 0; color: var(--primary-color);">
+                                            <span>📉 BAJA</span>
+                                        </label>
+                                        <label class="alu-flag-pill" for="es_nuestro" style="color: #2563eb;">
                                             <input type="checkbox" name="es_nuestro" id="es_nuestro" <?= ($alumno['es_nuestro'] ?? 0) ? 'checked' : '' ?>>
-                                            <label for="es_nuestro" style="cursor: pointer;"><i class="fas fa-star"></i> ALUMNO PROPIO</label>
-                                        </div>
-                                        <div class="checkbox-group-custom span-3" style="padding-top: 0;">
+                                            <span><i class="fas fa-star"></i> ALUMNO PROPIO</span>
+                                        </label>
+                                        <label class="alu-flag-pill" for="discapacidad" style="color: #7c3aed;">
                                             <input type="checkbox" name="discapacidad" id="discapacidad" <?= ($alumno['discapacidad'] ?? 0) ? 'checked' : '' ?>>
-                                            <label for="discapacidad" style="cursor: pointer; color: #8b5cf6;"><i class="fas fa-wheelchair"></i> DISCAPACIDAD</label>
-                                        </div>
+                                            <span><i class="fas fa-wheelchair"></i> DISCAPACIDAD</span>
+                                        </label>
                                     </div>
                                 </div>
                             </div>
@@ -1327,8 +1577,8 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                                         <input type="text" name="telefono_empresa" class="form-control-edit" value="<?= htmlspecialchars($alumno['telefono_empresa'] ?? '') ?>">
                                     </div>
                                     <div class="form-group-custom span-3">
-                                        <label class="label-red">Email Académico *</label>
-                                        <input type="email" name="email" class="form-control-edit" value="<?= htmlspecialchars($alumno['email'] ?? '') ?>" required>
+                                        <label>Email Académico</label>
+                                        <input type="email" name="email" class="form-control-edit" value="<?= htmlspecialchars($alumno['email'] ?? '') ?>">
                                     </div>
                                     <div class="form-group-custom span-3">
                                         <label>Email Secundario</label>
@@ -1379,9 +1629,13 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                             <div class="card-section-premium">
                                 <h3 class="card-section-title"><i class="fas fa-briefcase"></i> Información Laboral y Académica</h3>
                                 <div class="form-grid">
-                                    <div class="form-group-custom span-8">
-                                        <label>Empresa Actual</label>
+                                    <div class="form-group-custom span-5">
+                                        <label>Empresa Actual / Razón Social</label>
                                         <input type="text" name="empresa_actual_txt" class="form-control-edit" value="<?= htmlspecialchars($alumno['empresa_nombre'] ?? '') ?>" placeholder="Escriba el nombre de la empresa...">
+                                    </div>
+                                    <div class="form-group-custom span-3">
+                                        <label>C.I.F. Empresa</label>
+                                        <input type="text" name="empresa_cif" class="form-control-edit" value="<?= htmlspecialchars($alumno['empresa_cif'] ?? '') ?>">
                                     </div>
                                     <div class="form-group-custom span-4">
                                         <label>Tamaño Empresa</label>
@@ -1400,15 +1654,19 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                                         <label>Convenio de Aplicación</label>
                                         <input type="text" name="empresa_convenio" class="form-control-edit" value="<?= htmlspecialchars($alumno['empresa_convenio'] ?? '') ?>">
                                     </div>
-                                    <div class="form-group-custom span-6">
+                                    <div class="form-group-custom span-4">
                                         <label>Domicilio Empresa</label>
                                         <input type="text" name="empresa_domicilio" class="form-control-edit" value="<?= htmlspecialchars($alumno['empresa_domicilio'] ?? '') ?>">
+                                    </div>
+                                    <div class="form-group-custom span-3">
+                                        <label>Localidad Empresa</label>
+                                        <input type="text" name="empresa_localidad" class="form-control-edit" value="<?= htmlspecialchars($alumno['empresa_localidad'] ?? '') ?>">
                                     </div>
                                     <div class="form-group-custom span-2">
                                         <label>C.P. Empresa</label>
                                         <input type="text" name="empresa_cp" class="form-control-edit" value="<?= htmlspecialchars($alumno['empresa_cp'] ?? '') ?>">
                                     </div>
-                                    <div class="form-group-custom span-4">
+                                    <div class="form-group-custom span-3">
                                         <label>Centro de Trabajo</label>
                                         <input type="text" name="centro_trabajo" class="form-control-edit" value="<?= htmlspecialchars($alumno['centro_trabajo'] ?? '') ?>">
                                     </div>
@@ -1455,9 +1713,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                             </div>
 
                             <div style="margin-top: 2rem; text-align: right; border-top: 1px solid #e2e8f0; padding-top: 1.5rem;">
-                                <?php if (!$is_comercial): ?>
                                 <button type="submit" class="btn btn-primary" style="padding: 0.8rem 2.5rem; font-weight: 700; font-size: 0.9rem;">💾 Guardar Todos los Cambios</button>
-                                <?php endif; ?>
                             </div>
                 </form>
             </div>
@@ -1745,6 +2001,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                 <div style="display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 2rem; align-items: start;">
                     
                     <!-- Columna Izquierda: Documentos Categorizados -->
+                    <?php
+                    $nombreSesionDoc = mb_strtolower(trim((string)($_SESSION['nombre_completo'] ?? '')), 'UTF-8');
+                    $esEvaAlvarezDoc = (strpos($nombreSesionDoc, 'eva') !== false && (strpos($nombreSesionDoc, 'alvarez') !== false || strpos($nombreSesionDoc, 'álvarez') !== false));
+                    $can_edit_docs = has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS]) || $esEvaAlvarezDoc;
+                    $can_delete_docs = has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_JEFE_COMERCIAL]) || $esEvaAlvarezDoc;
+                    ?>
                     <div>
                         <!-- 1. Documentación Común / General -->
                         <div class="card-section-premium">
@@ -1785,10 +2047,23 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                                                                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                                                 Descargar
                                                             </a>
-                                                            <button type="button" onclick="abrirEditarDoc(<?= $doc['id'] ?>, '<?= htmlspecialchars(addslashes($doc['nombre_archivo'])) ?>', '<?= htmlspecialchars(addslashes($doc['tipo_documento'] ?? 'General')) ?>', <?= $doc['accion_id'] ?? 'null' ?>)" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; cursor: pointer; background: rgba(234,179,8,0.09); color: #b45309; border: 1px solid rgba(234,179,8,0.28); white-space: nowrap;" title="Editar clasificación">
+                                                            <?php if ($can_edit_docs): ?>
+                                                            <button type="button" onclick="abrirEditarDoc(<?= $doc['id'] ?>, '<?= htmlspecialchars(addslashes($doc['nombre_archivo'])) ?>', '<?= htmlspecialchars(addslashes($doc['tipo_documento'] ?? 'General')) ?>', <?= $doc['accion_id'] ?? 'null' ?>)" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; cursor: pointer; background: rgba(234,179,8,0.09); color: #b45309; border: 1px solid rgba(234,179,8,0.28); white-space: nowrap;" title="Editar clasificación o archivo">
                                                                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                                                                 Editar
                                                             </button>
+                                                            <?php endif; ?>
+                                                            <?php if ($can_delete_docs): ?>
+                                                            <form action="eliminar_documento.php" method="POST" style="margin:0; display:inline;" onsubmit="return confirm('¿Seguro que deseas eliminar el documento &quot;<?= htmlspecialchars(addslashes($doc['nombre_archivo'])) ?>&quot;? Esta acción no se puede deshacer.');">
+                                                                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '') ?>">
+                                                                <input type="hidden" name="alumno_id" value="<?= (int)$id ?>">
+                                                                <input type="hidden" name="doc_id" value="<?= (int)$doc['id'] ?>">
+                                                                <button type="submit" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; cursor: pointer; background: rgba(220,38,38,0.08); color: #b91c1c; border: 1px solid rgba(220,38,38,0.28); white-space: nowrap;" title="Eliminar documento">
+                                                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                                                                    Eliminar
+                                                                </button>
+                                                            </form>
+                                                            <?php endif; ?>
                                                         </div>
                                                     </td>
                                                 </tr>
@@ -1853,10 +2128,23 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                                                                              <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                                                              Descargar
                                                                          </a>
-                                                                         <button type="button" onclick="abrirEditarDoc(<?= $doc['id'] ?>, '<?= htmlspecialchars(addslashes($doc['nombre_archivo'])) ?>', '<?= htmlspecialchars(addslashes($doc['tipo_documento'] ?? 'General')) ?>', <?= $doc['accion_id'] ?? 'null' ?>)" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; cursor: pointer; background: rgba(234,179,8,0.09); color: #b45309; border: 1px solid rgba(234,179,8,0.28); white-space: nowrap;" title="Editar clasificación">
+                                                                         <?php if ($can_edit_docs): ?>
+                                                                         <button type="button" onclick="abrirEditarDoc(<?= $doc['id'] ?>, '<?= htmlspecialchars(addslashes($doc['nombre_archivo'])) ?>', '<?= htmlspecialchars(addslashes($doc['tipo_documento'] ?? 'General')) ?>', <?= $doc['accion_id'] ?? 'null' ?>)" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; cursor: pointer; background: rgba(234,179,8,0.09); color: #b45309; border: 1px solid rgba(234,179,8,0.28); white-space: nowrap;" title="Editar clasificación o archivo">
                                                                              <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                                                                              Editar
                                                                          </button>
+                                                                         <?php endif; ?>
+                                                                         <?php if ($can_delete_docs): ?>
+                                                                         <form action="eliminar_documento.php" method="POST" style="margin:0; display:inline;" onsubmit="return confirm('¿Seguro que deseas eliminar el documento &quot;<?= htmlspecialchars(addslashes($doc['nombre_archivo'])) ?>&quot;? Esta acción no se puede deshacer.');">
+                                                                             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '') ?>">
+                                                                             <input type="hidden" name="alumno_id" value="<?= (int)$id ?>">
+                                                                             <input type="hidden" name="doc_id" value="<?= (int)$doc['id'] ?>">
+                                                                             <button type="submit" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; cursor: pointer; background: rgba(220,38,38,0.08); color: #b91c1c; border: 1px solid rgba(220,38,38,0.28); white-space: nowrap;" title="Eliminar documento">
+                                                                                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                                                                                 Eliminar
+                                                                             </button>
+                                                                         </form>
+                                                                         <?php endif; ?>
                                                                      </div>
                                                                  </td>
                                                             </tr>
@@ -1909,10 +2197,23 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                                                                  <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                                                  Descargar
                                                              </a>
-                                                             <button type="button" onclick="abrirEditarDoc(<?= $doc['id'] ?>, '<?= htmlspecialchars(addslashes($doc['nombre_archivo'])) ?>', '<?= htmlspecialchars(addslashes($doc['tipo_documento'] ?? 'General')) ?>', <?= $doc['accion_id'] ?? 'null' ?>)" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; cursor: pointer; background: rgba(234,179,8,0.09); color: #b45309; border: 1px solid rgba(234,179,8,0.28); white-space: nowrap;" title="Editar clasificación">
+                                                             <?php if ($can_edit_docs): ?>
+                                                             <button type="button" onclick="abrirEditarDoc(<?= $doc['id'] ?>, '<?= htmlspecialchars(addslashes($doc['nombre_archivo'])) ?>', '<?= htmlspecialchars(addslashes($doc['tipo_documento'] ?? 'General')) ?>', <?= $doc['accion_id'] ?? 'null' ?>)" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; cursor: pointer; background: rgba(234,179,8,0.09); color: #b45309; border: 1px solid rgba(234,179,8,0.28); white-space: nowrap;" title="Editar clasificación o archivo">
                                                                  <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                                                                  Editar
                                                              </button>
+                                                             <?php endif; ?>
+                                                             <?php if ($can_delete_docs): ?>
+                                                             <form action="eliminar_documento.php" method="POST" style="margin:0; display:inline;" onsubmit="return confirm('¿Seguro que deseas eliminar el documento &quot;<?= htmlspecialchars(addslashes($doc['nombre_archivo'])) ?>&quot;? Esta acción no se puede deshacer.');">
+                                                                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '') ?>">
+                                                                 <input type="hidden" name="alumno_id" value="<?= (int)$id ?>">
+                                                                 <input type="hidden" name="doc_id" value="<?= (int)$doc['id'] ?>">
+                                                                 <button type="submit" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; cursor: pointer; background: rgba(220,38,38,0.08); color: #b91c1c; border: 1px solid rgba(220,38,38,0.28); white-space: nowrap;" title="Eliminar documento">
+                                                                     <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                                                                     Eliminar
+                                                                 </button>
+                                                             </form>
+                                                             <?php endif; ?>
                                                          </div>
                                                      </td>
                                                 </tr>
@@ -1982,6 +2283,138 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                     
                 </div>
             </div>
+
+            <?php if ($can_manage_llamadas): ?>
+            <!-- TAB: Llamadas Comerciales -->
+            <div id="tab-llamadas" style="<?= $active_tab == 'llamadas' ? '' : 'display:none;' ?>">
+                <?php
+                    $telsAlumno = array_values(array_unique(array_filter([
+                        trim($alumno['telefono'] ?? ''),
+                        trim($alumno['telefono_empresa'] ?? '')
+                    ])));
+                    $qListado = !empty($telsAlumno[0]) ? $telsAlumno[0] : trim(($alumno['nombre'] ?? '') . ' ' . ($alumno['primer_apellido'] ?? ''));
+                    $is_comercial_only_tab = has_permission([ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL]) && !has_permission([ROLE_ADMIN, ROLE_COORD]);
+                ?>
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.5rem; padding-bottom: 1rem; border-bottom: 1px solid var(--border-color);">
+                    <div>
+                        <h3 style="margin: 0; font-size: 1.15rem; font-weight: 800; color: var(--text-color); display: flex; align-items: center; gap: 0.5rem;">
+                            <i class="fas fa-phone-volume" style="color: var(--primary-color);"></i>
+                            Seguimiento y Llamadas Comerciales
+                        </h3>
+                        <p style="margin: 0.35rem 0 0; font-size: 0.85rem; color: var(--text-muted);">
+                            <?php if (!empty($telsAlumno)): ?>
+                                Teléfonos del alumno:
+                                <?php foreach ($telsAlumno as $idxTel => $telVal): ?>
+                                    <?= $idxTel > 0 ? ' · ' : '' ?>
+                                    <a href="tel:<?= htmlspecialchars(preg_replace('/\s+/', '', $telVal)) ?>" style="font-weight: 700; color: var(--primary-color); text-decoration: none;">
+                                        <?= htmlspecialchars($telVal) ?>
+                                    </a>
+                                <?php endforeach; ?>
+                            <?php else: ?>
+                                Sin teléfono registrado en la ficha.
+                            <?php endif; ?>
+                        </p>
+                    </div>
+                    <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+                        <a href="comerciales_llamadas.php?buscar=1&q=<?= urlencode($qListado) ?>" class="btn btn-glass" style="border: 1px solid var(--border-color); color: var(--text-color); font-weight: 600;">
+                            <i class="fas fa-list-ul"></i> Ver en Listado de Llamadas
+                        </a>
+                        <a href="ficha_llamada.php?alumno_id=<?= $id ?>" class="btn btn-primary" style="font-weight: 700;">
+                            <i class="fas fa-plus"></i> Registrar Nueva Llamada
+                        </a>
+                    </div>
+                </div>
+
+                <?php if (empty($llamadas_alumno)): ?>
+                    <div style="text-align: center; padding: 3rem 1.5rem; background: rgba(15, 23, 42, 0.02); border: 1px dashed var(--border-color); border-radius: 14px;">
+                        <div style="width: 56px; height: 56px; margin: 0 auto 1rem; border-radius: 16px; background: rgba(0, 108, 228, 0.1); color: var(--primary-color); display: flex; align-items: center; justify-content: center; font-size: 1.4rem;">
+                            <i class="fas fa-phone-slash"></i>
+                        </div>
+                        <h4 style="margin: 0 0 0.4rem; font-size: 1rem; color: var(--text-color);">Aún no hay llamadas registradas para este alumno</h4>
+                        <p style="margin: 0 0 1.25rem; font-size: 0.875rem; color: var(--text-muted);">
+                            Puedes registrar una nueva llamada ahora mismo o consultar el listado general de llamadas.
+                        </p>
+                        <a href="ficha_llamada.php?alumno_id=<?= $id ?>" class="btn btn-primary">
+                            <i class="fas fa-phone-alt"></i> Añadir Primera Llamada
+                        </a>
+                    </div>
+                <?php else: ?>
+                    <div class="table-responsive">
+                        <table class="data-table" style="width: 100%; border-collapse: collapse;">
+                            <thead>
+                                <tr>
+                                    <th>Fecha</th>
+                                    <th>Hora</th>
+                                    <th>Asunto</th>
+                                    <th>Notas</th>
+                                    <th>Comercial</th>
+                                    <th>Enviada Info</th>
+                                    <th>Resultado</th>
+                                    <th style="text-align: right;">Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($llamadas_alumno as $ll): 
+                                    $resTxt = trim($ll['resultado'] ?? '');
+                                    $badgeStyle = 'background: rgba(100,116,139,0.12); color: #475569;';
+                                    if (stripos($resTxt, 'Interesado') !== false || stripos($resTxt, 'Cita') !== false) {
+                                        $badgeStyle = 'background: rgba(16,185,129,0.14); color: #059669;';
+                                    } elseif (stripos($resTxt, 'Volver') !== false) {
+                                        $badgeStyle = 'background: rgba(245,158,11,0.16); color: #b45309;';
+                                    } elseif (stripos($resTxt, 'No interesa') !== false || stripos($resTxt, 'Equivocado') !== false) {
+                                        $badgeStyle = 'background: rgba(239,68,68,0.14); color: #dc2626;';
+                                    }
+                                ?>
+                                <tr>
+                                    <td style="white-space: nowrap; font-weight: 600;">
+                                        <?= !empty($ll['fecha']) ? date('d/m/Y', strtotime($ll['fecha'])) : '-' ?>
+                                    </td>
+                                    <td style="white-space: nowrap;"><?= htmlspecialchars($ll['hora'] ?? '-') ?></td>
+                                    <td style="font-weight: 600;"><?= htmlspecialchars($ll['asunto'] ?: '-') ?></td>
+                                    <td style="max-width: 320px; white-space: normal; font-size: 0.83rem; color: var(--text-muted);">
+                                        <?= nl2br(htmlspecialchars($ll['notas'] ?: '-')) ?>
+                                    </td>
+                                    <td style="white-space: nowrap;">
+                                        <?= htmlspecialchars(trim(($ll['comercial_nombre'] ?? '') . ' ' . ($ll['comercial_apellidos'] ?? ''))) ?: 'Sistema' ?>
+                                    </td>
+                                    <td style="text-align: center; white-space: nowrap;">
+                                        <?= htmlspecialchars($ll['enviada_info'] ?: '-') ?>
+                                        <?php if (!empty($ll['fecha_envio'])): ?>
+                                            <div style="font-size: 0.72rem; color: var(--text-muted);"><?= date('d/m/Y', strtotime($ll['fecha_envio'])) ?></div>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td style="white-space: nowrap;">
+                                        <?php if ($resTxt !== ''): ?>
+                                            <span style="display: inline-block; padding: 0.25rem 0.65rem; border-radius: 999px; font-size: 0.75rem; font-weight: 700; <?= $badgeStyle ?>">
+                                                <?= htmlspecialchars($resTxt) ?>
+                                            </span>
+                                        <?php else: ?>
+                                            -
+                                        <?php endif; ?>
+                                    </td>
+                                    <td style="text-align: right; white-space: nowrap;">
+                                        <a href="ficha_llamada.php?call_id=<?= (int)$ll['id'] ?>" class="btn btn-glass" style="padding: 0.35rem 0.7rem; font-size: 0.78rem; border: 1px solid var(--border-color);" title="Abrir / Editar llamada">
+                                            <i class="fas fa-edit"></i> Editar
+                                        </a>
+                                        <?php if (!$is_comercial_only_tab || $ll['usuario_id'] == $_SESSION['user_id']): ?>
+                                        <form method="POST" style="display: inline;" onsubmit="return confirm('¿Seguro que deseas eliminar esta llamada?');">
+                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '') ?>">
+                                            <input type="hidden" name="action" value="delete_llamada_alumno">
+                                            <input type="hidden" name="llamada_id" value="<?= (int)$ll['id'] ?>">
+                                            <button type="submit" style="background: rgba(239,68,68,0.1); color: #dc2626; border: 1px solid rgba(239,68,68,0.2); padding: 0.35rem 0.6rem; border-radius: 8px; font-size: 0.78rem; cursor: pointer; margin-left: 4px;" title="Eliminar llamada">
+                                                <i class="fas fa-trash"></i>
+                                            </button>
+                                        </form>
+                                        <?php endif; ?>
+                                    </td>
+                                </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
+            </div>
+            <?php endif; ?>
         </div>
     </main>
 </div>
@@ -1991,17 +2424,22 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
     <div style="background:#fff; border-radius:16px; padding:2rem; width:92%; max-width:480px; box-shadow:0 25px 50px rgba(0,0,0,0.25); animation:slideInModal 0.2s ease;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1.5rem;">
             <div>
-                <h3 style="margin:0; font-size:1.1rem; font-weight:800; color:#1e293b;"><i class="fas fa-pen" style="color:#b45309; margin-right:0.5rem;"></i>Editar Clasificación</h3>
+                <h3 style="margin:0; font-size:1.1rem; font-weight:800; color:#1e293b;"><i class="fas fa-pen" style="color:#b45309; margin-right:0.5rem;"></i>Editar Documento</h3>
                 <p id="modalEditarDocNombre" style="margin:0.25rem 0 0; font-size:0.78rem; color:#64748b;"></p>
             </div>
             <button onclick="cerrarEditarDoc()" style="background:none; border:none; cursor:pointer; color:#94a3b8; font-size:1.3rem; padding:4px; line-height:1;"><i class="fas fa-times"></i></button>
         </div>
-        <form action="editar_documento.php" method="POST">
+        <form action="editar_documento.php" method="POST" enctype="multipart/form-data">
             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '') ?>">
             <input type="hidden" name="alumno_id" value="<?= $id ?>">
             <input type="hidden" name="doc_id" id="editar_doc_id">
 
-            <div style="margin-bottom:1.25rem;">
+            <div style="margin-bottom:1.1rem;">
+                <label style="display:block; font-weight:700; font-size:0.72rem; text-transform:uppercase; color:#475569; margin-bottom:0.4rem; letter-spacing:0.5px;">Nombre del Archivo</label>
+                <input type="text" name="nombre_archivo" id="editar_nombre_archivo" class="form-control-edit" required>
+            </div>
+
+            <div style="margin-bottom:1.1rem;">
                 <label style="display:block; font-weight:700; font-size:0.72rem; text-transform:uppercase; color:#475569; margin-bottom:0.4rem; letter-spacing:0.5px;">Tipo de Documento</label>
                 <select name="tipo_documento" id="editar_tipo_documento" class="form-control-edit">
                     <option value="General">General / Otro</option>
@@ -2015,7 +2453,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                 </select>
             </div>
 
-            <div style="margin-bottom:1.75rem;">
+            <div style="margin-bottom:1.1rem;">
                 <label style="display:block; font-weight:700; font-size:0.72rem; text-transform:uppercase; color:#475569; margin-bottom:0.4rem; letter-spacing:0.5px;">Clasificación / Destino</label>
                 <select name="accion_id" id="editar_accion_id" class="form-control-edit">
                     <option value="0">📁 General / Común</option>
@@ -2031,6 +2469,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
                 </select>
             </div>
 
+            <div style="margin-bottom:1.5rem;">
+                <label style="display:block; font-weight:700; font-size:0.72rem; text-transform:uppercase; color:#475569; margin-bottom:0.4rem; letter-spacing:0.5px;">Reemplazar Archivo (Opcional)</label>
+                <input type="file" name="nuevo_archivo" class="form-control-edit" style="padding-top:6px; height:auto; background:#f8fafc;" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx">
+                <small style="color:#64748b; font-size:0.72rem;">Déjalo vacío para conservar el archivo actual.</small>
+            </div>
+
             <div style="display:flex; gap:0.75rem;">
                 <button type="button" onclick="cerrarEditarDoc()" style="flex:1; padding:0.7rem; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc; color:#64748b; font-weight:600; cursor:pointer; font-size:0.875rem;">Cancelar</button>
                 <button type="submit" style="flex:1; padding:0.7rem; border:none; border-radius:8px; background:linear-gradient(135deg,#f59e0b,#d97706); color:#fff; font-weight:700; cursor:pointer; font-size:0.875rem; display:flex; align-items:center; justify-content:center; gap:0.5rem;"><i class="fas fa-save"></i> Guardar</button>
@@ -2042,8 +2486,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
     @keyframes slideInModal { from { transform:translateY(-20px); opacity:0; } to { transform:translateY(0); opacity:1; } }
 </style>
 <?php if (isset($_GET['edit_success'])): ?>
-<div id="notifEditOk" style="position:fixed; bottom:1.5rem; right:1.5rem; z-index:10000; background:#166534; color:#fff; padding:0.85rem 1.25rem; border-radius:10px; font-weight:700; font-size:0.875rem; display:flex; align-items:center; gap:0.6rem; box-shadow:0 8px 24px rgba(0,0,0,0.18); animation:slideInModal 0.3s ease;"><i class="fas fa-check-circle"></i> Clasificación actualizada correctamente.</div>
+<div id="notifEditOk" style="position:fixed; bottom:1.5rem; right:1.5rem; z-index:10000; background:#166534; color:#fff; padding:0.85rem 1.25rem; border-radius:10px; font-weight:700; font-size:0.875rem; display:flex; align-items:center; gap:0.6rem; box-shadow:0 8px 24px rgba(0,0,0,0.18); animation:slideInModal 0.3s ease;"><i class="fas fa-check-circle"></i> Documento actualizado correctamente.</div>
 <script>setTimeout(()=>{const n=document.getElementById('notifEditOk'); if(n)n.remove();}, 3500);</script>
+<?php endif; ?>
+<?php if (isset($_GET['delete_success'])): ?>
+<div id="notifDelOk" style="position:fixed; bottom:1.5rem; right:1.5rem; z-index:10000; background:#166534; color:#fff; padding:0.85rem 1.25rem; border-radius:10px; font-weight:700; font-size:0.875rem; display:flex; align-items:center; gap:0.6rem; box-shadow:0 8px 24px rgba(0,0,0,0.18); animation:slideInModal 0.3s ease;"><i class="fas fa-trash-alt"></i> Documento eliminado correctamente.</div>
+<script>setTimeout(()=>{const n=document.getElementById('notifDelOk'); if(n)n.remove();}, 3500);</script>
 <?php endif; ?>
 <?php if (isset($_GET['edit_error']) && $_GET['edit_error'] === 'dup'): ?>
 <div id="notifEditErr" style="position:fixed; bottom:1.5rem; right:1.5rem; z-index:10000; background:#991b1b; color:#fff; padding:0.85rem 1.25rem; border-radius:10px; font-weight:700; font-size:0.875rem; display:flex; align-items:center; gap:0.6rem; box-shadow:0 8px 24px rgba(0,0,0,0.18); animation:slideInModal 0.3s ease;"><i class="fas fa-exclamation-triangle"></i> Ya existe otro documento de ese tipo en ese destino.</div>
@@ -2082,6 +2530,8 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
     function abrirEditarDoc(docId, nombre, tipoDoc, accionId) {
         document.getElementById('editar_doc_id').value = docId;
         document.getElementById('modalEditarDocNombre').textContent = nombre;
+        const inpNombre = document.getElementById('editar_nombre_archivo');
+        if (inpNombre) inpNombre.value = nombre;
         const selTipo = document.getElementById('editar_tipo_documento');
         const selAccion = document.getElementById('editar_accion_id');
         // Seleccionar tipo

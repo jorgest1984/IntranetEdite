@@ -2,6 +2,9 @@
 // diplomas.php
 require_once 'includes/config.php';
 require_once 'includes/auth.php';
+require_once 'includes/DiplomasManager.php';
+
+DiplomasManager::ensureSetup($pdo);
 
 if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_ADMINISTRATIVO, ROLE_TUTOR, ROLE_FORMADOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS])) {
     header("Location: dashboard.php");
@@ -24,15 +27,20 @@ if (!$grupo_info) {
     die("Grupo o acción formativa no encontrados.");
 }
 
-// Obtener alumnos del grupo con sus notas
-$stmtAlumnos = $pdo->prepare("SELECT m.alumno_id, a.nombre, a.primer_apellido, a.segundo_apellido, a.dni, 
-                                     m.moodle_e1_grade, m.moodle_e2_grade, m.moodle_e3_grade, m.moodle_final_grade
+// Obtener alumnos del grupo con sus notas y estado
+$stmtAlumnos = $pdo->prepare("SELECT m.id as matricula_id, m.alumno_id, a.nombre, a.primer_apellido, a.segundo_apellido, a.dni, 
+                                     m.estado, m.diploma_entregado, m.diploma_tipo, m.fecha_comunicacion, m.moodle_aptitud,
+                                     m.moodle_e1_grade, m.moodle_e2_grade, m.moodle_e3_grade, m.moodle_final_grade,
+                                     m.nota_media, m.nota_intermedia, m.nota_final
                               FROM matriculas m
                               JOIN alumnos a ON m.alumno_id = a.id
                               WHERE m.grupo_id = ?
                               ORDER BY a.primer_apellido, a.segundo_apellido, a.nombre");
 $stmtAlumnos->execute([$grupo_id]);
 $alumnos = $stmtAlumnos->fetchAll(PDO::FETCH_ASSOC);
+
+// Cargar estado de envíos previos registrados para este grupo
+$enviosPorAlumno = DiplomasManager::getEnviosPorGrupo($pdo, $grupo_id);
 
 ?>
 <!DOCTYPE html>
@@ -76,7 +84,10 @@ $alumnos = $stmtAlumnos->fetchAll(PDO::FETCH_ASSOC);
                     <h1>Diplomas y Certificados</h1>
                     <p><?= htmlspecialchars($grupo_info['titulo']) ?> (Grupo <?= htmlspecialchars($grupo_info['numero_grupo']) ?>)</p>
                 </div>
-                <div class="header-actions">
+                <div class="header-actions" style="display: flex; gap: 10px; align-items: center;">
+                    <a href="informe_diplomas.php?grupo_id=<?= $grupo_id ?>&accion_id=<?= $accion_id ?>" class="btn-volver" style="background: #0284c7; color: white; border-color: #0284c7;">
+                        <i class="fa-solid fa-file-shield"></i> Ver Informe de Envíos
+                    </a>
                     <a href="documentacion.php" class="btn-volver">
                         <i class="fa-solid fa-arrow-left"></i> Volver a Documentación
                     </a>
@@ -107,55 +118,82 @@ $alumnos = $stmtAlumnos->fetchAll(PDO::FETCH_ASSOC);
                     </thead>
                 <tbody>
                     <?php foreach ($alumnos as $alumno): 
-                        $apto = false;
-                        
-                        // Si hay nota final calculada por moodle, la usamos
-                        if (isset($alumno['moodle_final_grade']) && is_numeric($alumno['moodle_final_grade'])) {
-                            if ((float)$alumno['moodle_final_grade'] >= 5) {
-                                $apto = true;
-                            }
-                        } else {
-                            // Alternativa: calcular la media de E2 y E3 si final_grade no está disponible (E1 no participa)
-                            $grades = [];
-                            if (is_numeric($alumno['moodle_e2_grade'])) $grades[] = (float)$alumno['moodle_e2_grade'];
-                            if (is_numeric($alumno['moodle_e3_grade'])) $grades[] = (float)$alumno['moodle_e3_grade'];
-                            
-                            if (count($grades) > 0) {
-                                $media = array_sum($grades) / count($grades);
-                                if ($media >= 5) {
-                                    $apto = true;
-                                }
-                            }
-                        }
+                        $evalRes = DiplomasManager::evaluarAptitud($alumno);
+                        $apto = $evalRes['apto'];
+                        $notaMedia = $evalRes['media'];
+                        $alumnoId = (int)$alumno['alumno_id'];
+                        $envioDip = $enviosPorAlumno[$alumnoId]['diploma'] ?? null;
+                        $envioCert = $enviosPorAlumno[$alumnoId]['certificado'] ?? null;
+                        $matDipEntregado = !empty($alumno['diploma_entregado']);
+                        $matDipTipo = strtolower(trim((string)($alumno['diploma_tipo'] ?? '')));
+                        $dipEnviado = !empty($envioDip) || ($matDipEntregado && ($matDipTipo === '' || $matDipTipo === 'aprovechamiento'));
+                        $certEnviado = !empty($envioCert) || ($matDipEntregado && $matDipTipo === 'asistencia');
                     ?>
                         <tr>
                             <td style="text-align: center;">
                                 <input type="checkbox" class="alumno-chk" value="<?= $alumno['alumno_id'] ?>" data-apto="<?= $apto ? '1' : '0' ?>">
                             </td>
                             <td><?= htmlspecialchars($alumno['dni']) ?></td>
-                            <td><?= htmlspecialchars($alumno['nombre'] . ' ' . $alumno['primer_apellido'] . ' ' . $alumno['segundo_apellido']) ?></td>
+                            <td>
+                                <strong><?= htmlspecialchars($alumno['nombre'] . ' ' . $alumno['primer_apellido'] . ' ' . $alumno['segundo_apellido']) ?></strong>
+                                <?php if ($envioDip): ?>
+                                    <div style="font-size: 0.72rem; color: #0284c7; font-weight: 600; margin-top: 3px;">
+                                        <i class="fa-solid fa-circle-check" style="color: #059669;"></i> Diploma enviado: <?= date('d/m/Y H:i', strtotime($envioDip['fecha_envio'])) ?>
+                                    </div>
+                                <?php elseif ($dipEnviado): ?>
+                                    <div style="font-size: 0.72rem; color: #0284c7; font-weight: 600; margin-top: 3px;">
+                                        <i class="fa-solid fa-circle-check" style="color: #059669;"></i> Diploma entregado<?= !empty($alumno['fecha_comunicacion']) ? ': ' . date('d/m/Y', strtotime($alumno['fecha_comunicacion'])) : '' ?>
+                                    </div>
+                                <?php endif; ?>
+                                <?php if ($envioCert): ?>
+                                    <div style="font-size: 0.72rem; color: #0d9488; font-weight: 600; margin-top: 2px;">
+                                        <i class="fa-solid fa-circle-check" style="color: #059669;"></i> Certificado enviado: <?= date('d/m/Y H:i', strtotime($envioCert['fecha_envio'])) ?>
+                                    </div>
+                                <?php elseif ($certEnviado): ?>
+                                    <div style="font-size: 0.72rem; color: #0d9488; font-weight: 600; margin-top: 2px;">
+                                        <i class="fa-solid fa-circle-check" style="color: #059669;"></i> Certificado entregado<?= !empty($alumno['fecha_comunicacion']) ? ': ' . date('d/m/Y', strtotime($alumno['fecha_comunicacion'])) : '' ?>
+                                    </div>
+                                <?php endif; ?>
+                            </td>
                             <td>
                                 <?php if ($apto): ?>
                                     <span class="status-badge status-apto"><i class="fa-solid fa-check" style="margin-right: 4px;"></i> APTO</span>
                                 <?php else: ?>
                                     <span class="status-badge status-noapto"><i class="fa-solid fa-xmark" style="margin-right: 4px;"></i> NO APTO</span>
                                 <?php endif; ?>
+                                <?php if ($notaMedia !== null): ?>
+                                    <div style="font-size: 0.75rem; color: #64748b; margin-top: 4px; font-weight: 600;">
+                                        Media: <?= number_format($notaMedia, 2, ',', '.') ?>
+                                    </div>
+                                <?php endif; ?>
                             </td>
                             <td>
-                                <div style="display: flex; gap: 8px; align-items: center;">
+                                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                                     <?php if ($apto): ?>
                                         <a href="pdf_diploma.php?alumno_id=<?= $alumno['alumno_id'] ?>&grupo_id=<?= $grupo_id ?>&accion_id=<?= $accion_id ?>&tipo=diploma" target="_blank" class="btn-action btn-diploma" title="Descargar Diploma de Aprovechamiento">
                                             <i class="fa-solid fa-graduation-cap"></i> Diploma
                                         </a>
-                                        <button onclick="enviarIndividual(<?= $alumno['alumno_id'] ?>, 'diploma')" class="btn-action" style="background: #f59e0b; color: white;" title="Enviar Diploma por email">
-                                            <i class="fa-solid fa-paper-plane"></i>
+                                        <button onclick="enviarIndividual(<?= $alumno['alumno_id'] ?>, 'diploma')" class="btn-action" style="background: <?= $dipEnviado ? '#059669' : '#f59e0b' ?>; color: white;" title="<?= $dipEnviado ? 'Reenviar Diploma por email (ya enviado)' : 'Enviar Diploma por email (pendiente)' ?>">
+                                            <i class="fa-solid <?= $dipEnviado ? 'fa-check' : 'fa-paper-plane' ?>"></i>
                                         </button>
+                                        <?php if ($envioDip): ?>
+                                            <a href="pdf_diploma.php?envio_id=<?= $envioDip['id'] ?>" target="_blank" class="btn-action" style="background: #1e293b; color: white; padding: 6px 10px; font-size: 0.75rem;" title="Ver copia firmada guardada">
+                                                <i class="fa-solid fa-file-shield"></i> Copia Firmada
+                                            </a>
+                                        <?php endif; ?>
+
                                         <a href="pdf_diploma.php?alumno_id=<?= $alumno['alumno_id'] ?>&grupo_id=<?= $grupo_id ?>&accion_id=<?= $accion_id ?>&tipo=certificado" target="_blank" class="btn-action btn-certificado" title="Descargar Certificado de Asistencia">
                                             <i class="fa-solid fa-file-signature"></i> Certificado
                                         </a>
                                         <button onclick="enviarIndividual(<?= $alumno['alumno_id'] ?>, 'certificado')" class="btn-action" style="background: #10b981; color: white;" title="Enviar Certificado por email">
                                             <i class="fa-solid fa-paper-plane"></i>
                                         </button>
+                                        <?php if ($envioCert): ?>
+                                            <a href="pdf_diploma.php?envio_id=<?= $envioCert['id'] ?>" target="_blank" class="btn-action" style="background: #1e293b; color: white; padding: 6px 10px; font-size: 0.75rem;" title="Ver copia firmada guardada">
+                                                <i class="fa-solid fa-file-shield"></i> Copia Firmada
+                                            </a>
+                                        <?php endif; ?>
+
                                     <?php else: ?>
                                         <button class="btn-action btn-diploma" disabled title="Diploma requiere superación del curso (APTO)" style="opacity: 0.5; cursor: not-allowed;">
                                             <i class="fa-solid fa-graduation-cap"></i> Diploma
@@ -166,6 +204,11 @@ $alumnos = $stmtAlumnos->fetchAll(PDO::FETCH_ASSOC);
                                         <button onclick="enviarIndividual(<?= $alumno['alumno_id'] ?>, 'certificado')" class="btn-action" style="background: #10b981; color: white;" title="Enviar Certificado por email">
                                             <i class="fa-solid fa-paper-plane"></i>
                                         </button>
+                                        <?php if ($envioCert): ?>
+                                            <a href="pdf_diploma.php?envio_id=<?= $envioCert['id'] ?>" target="_blank" class="btn-action" style="background: #1e293b; color: white; padding: 6px 10px; font-size: 0.75rem;" title="Ver copia firmada guardada">
+                                                <i class="fa-solid fa-file-shield"></i> Copia Firmada
+                                            </a>
+                                        <?php endif; ?>
                                     <?php endif; ?>
                                 </div>
                             </td>
@@ -234,7 +277,8 @@ $alumnos = $stmtAlumnos->fetchAll(PDO::FETCH_ASSOC);
                 const data = await response.json();
                 if (data.success) {
                     bulkStatus.style.color = '#059669';
-                    bulkStatus.innerHTML = `<i class="fa-solid fa-check"></i> ${data.message}`;
+                    bulkStatus.innerHTML = `<i class="fa-solid fa-check"></i> ${data.message} <a href="informe_diplomas.php?grupo_id=${grupoId}&accion_id=${accionId}" style="margin-left: 8px; color: #0284c7; font-weight: 700; text-decoration: underline;"><i class="fa-solid fa-file-shield"></i> Ver en Informe</a>`;
+                    setTimeout(() => window.location.reload(), 2500);
                 } else {
                     bulkStatus.style.color = '#dc2626';
                     bulkStatus.innerHTML = `<i class="fa-solid fa-xmark"></i> Error: ${data.message}`;
@@ -270,7 +314,8 @@ $alumnos = $stmtAlumnos->fetchAll(PDO::FETCH_ASSOC);
                 const data = await response.json();
                 if (data.success) {
                     bulkStatus.style.color = '#059669';
-                    bulkStatus.innerHTML = `<i class="fa-solid fa-check"></i> ${data.message}`;
+                    bulkStatus.innerHTML = `<i class="fa-solid fa-check"></i> ${data.message} <a href="informe_diplomas.php?grupo_id=${grupoId}&accion_id=${accionId}" style="margin-left: 8px; color: #0284c7; font-weight: 700; text-decoration: underline;"><i class="fa-solid fa-file-shield"></i> Ver en Informe</a>`;
+                    setTimeout(() => window.location.reload(), 2500);
                 } else {
                     bulkStatus.style.color = '#dc2626';
                     bulkStatus.innerHTML = `<i class="fa-solid fa-xmark"></i> Error: ${data.message}`;

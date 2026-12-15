@@ -37,6 +37,19 @@ try {
     // Silencioso o log
 }
 
+// Email por defecto del remitente: el del usuario logueado (tutor/admin)
+$default_remitente = 'elena.adame@editeformacion.com';
+if (!empty($_SESSION['user_id'])) {
+    try {
+        $stRem = $pdo->prepare("SELECT email FROM usuarios WHERE id = ? LIMIT 1");
+        $stRem->execute([(int)$_SESSION['user_id']]);
+        $uEmail = trim((string)$stRem->fetchColumn());
+        if (!empty($uEmail) && filter_var($uEmail, FILTER_VALIDATE_EMAIL)) {
+            $default_remitente = $uEmail;
+        }
+    } catch (Exception $e) {}
+}
+
 // 2. Variables de formulario (preservar estado de búsqueda)
 $search_params = [
     'n_accion' => trim($_REQUEST['n_accion'] ?? ''),
@@ -55,10 +68,11 @@ $search_params = [
     'conectados' => trim($_REQUEST['conectados'] ?? ''),
     'encuesta' => trim($_REQUEST['encuesta'] ?? ''),
     'tutor' => trim($_REQUEST['tutor'] ?? ''),
-    'remitente' => trim($_REQUEST['remitente'] ?? 'elena.adame@editeformacion.com'),
+    'remitente' => trim($_REQUEST['remitente'] ?? $default_remitente),
     'asunto' => trim($_REQUEST['asunto'] ?? ''),
     'diploma_desde' => trim($_REQUEST['diploma_desde'] ?? ''),
     'diploma_hasta' => trim($_REQUEST['diploma_hasta'] ?? ''),
+    'incluir_finalizados' => !empty($_REQUEST['incluir_finalizados']) ? '1' : '',
     'mensaje_email' => $_REQUEST['mensaje_email'] ?? ''
 ];
 
@@ -101,12 +115,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action_type === 'send_email') {
 
         $enviados_count = 0;
         $errores_count = 0;
+        $omitidos_finalizados = 0;
+        $permitir_finalizados = !empty($_POST['incluir_finalizados']);
+        $hoy_envio = date('Y-m-d');
 
         $stmtSel = $pdo->prepare("
             SELECT m.id as matricula_id, m.estado as matricula_estado,
                    a.id as alumno_id, a.nombre, a.primer_apellido, a.segundo_apellido, a.email, a.dni, a.plat_usuario, a.plat_clave,
-                   g.numero_grupo, g.fecha_inicio, g.fecha_fin,
-                   c.nombre_largo as curso_titulo, af.num_accion, af.codigo_af
+                   g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.situacion as grupo_situacion,
+                   COALESCE(NULLIF(TRIM(af.titulo), ''), c.nombre_largo) as curso_titulo, af.num_accion, af.abreviatura
             FROM matriculas m
             JOIN alumnos a ON m.alumno_id = a.id
             LEFT JOIN grupos g ON m.grupo_id = g.id
@@ -122,6 +139,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action_type === 'send_email') {
             $stmtSel->execute([$mat_id]);
             $rowMat = $stmtSel->fetch(PDO::FETCH_ASSOC);
             if (!$rowMat) continue;
+
+            // Protección contra envío accidental a grupos anteriores ya finalizados
+            if (!$permitir_finalizados) {
+                $gFin = !empty($rowMat['fecha_fin']) && $rowMat['fecha_fin'] !== '0000-00-00' ? substr($rowMat['fecha_fin'], 0, 10) : '';
+                $gSit = strtoupper(trim((string)($rowMat['grupo_situacion'] ?? '')));
+                $mEst = strtoupper(trim((string)($rowMat['matricula_estado'] ?? '')));
+                $esGrupoCerrado = ($gFin !== '' && $gFin < $hoy_envio) || in_array($gSit, ['FINALIZADO', 'FINALIZADA', 'CERRADO', 'CERRADA', 'CANCELADO', 'CANCELADA', 'ANULADO', 'ANULADA'], true);
+                $esMatCerrada = in_array($mEst, ['FINALIZADO', 'FINALIZADA', 'BAJA', 'ABANDONO', 'CANCELADA', 'ANULADA'], true);
+                if ($esGrupoCerrado || $esMatCerrada) {
+                    $omitidos_finalizados++;
+                    continue;
+                }
+            }
 
             $to_email = trim($rowMat['email'] ?? '');
             if (empty($to_email) || !filter_var($to_email, FILTER_VALIDATE_EMAIL)) {
@@ -166,15 +196,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action_type === 'send_email') {
             $asunto_person = str_replace(array_keys($replacements), array_values($replacements), $asunto);
             $cuerpo_person = str_replace(array_keys($replacements), array_values($replacements), $mensaje_email);
 
-            $sent = send_smtp_email($to_email, $asunto_person, $cuerpo_person, 'Grupo EFP', $attachments, true);
+            $fromDisplayName = !empty($_SESSION['nombre_completo']) ? (trim($_SESSION['nombre_completo']) . ' - Grupo EFP') : 'Grupo EFP';
+            $sent = send_smtp_email($to_email, $asunto_person, $cuerpo_person, $fromDisplayName, $attachments, true, [], $remitente);
 
             if ($sent) {
                 $enviados_count++;
-                // Registrar envío en matricula si corresponde
-                $pdo->prepare("UPDATE matriculas SET email_admision_enviado = 1 WHERE id = ?")->execute([$mat_id]);
+                // Registrar envío en matricula si existe la columna
+                try {
+                    $pdo->prepare("UPDATE matriculas SET email_admision_enviado = 1 WHERE id = ?")->execute([$mat_id]);
+                } catch (Exception $eCol) {}
             } else {
                 $errores_count++;
             }
+        }
+
+        if ($enviados_count > 0 && function_exists('audit_log')) {
+            audit_log($pdo, 'EMAIL_MASIVO_ENVIADO', 'matriculas', null, null, [
+                'asunto' => $asunto,
+                'remitente' => $remitente,
+                'enviados' => $enviados_count,
+                'errores' => $errores_count
+            ]);
         }
 
         // Limpiar adjuntos temporales
@@ -183,10 +225,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action_type === 'send_email') {
         }
 
         if ($enviados_count > 0) {
-            $mensaje_resultado = "✅ Se han enviado correctamente $enviados_count e-mails masivos." . ($errores_count > 0 ? " ($errores_count e-mails fallaron por dirección no válida)." : "");
+            $extraMsg = [];
+            if ($omitidos_finalizados > 0) $extraMsg[] = "$omitidos_finalizados omitidos por pertenecer a grupos/matrículas ya finalizados";
+            if ($errores_count > 0) $extraMsg[] = "$errores_count fallaron por dirección no válida";
+            $mensaje_resultado = "✅ Se han enviado correctamente $enviados_count e-mails masivos." . (!empty($extraMsg) ? " (" . implode('; ', $extraMsg) . ")." : "");
             $tipo_resultado = "success";
         } else {
-            $mensaje_resultado = "❌ No se pudo enviar ningún e-mail. Verifique las direcciones de correo de los alumnos seleccionados.";
+            $mensaje_resultado = $omitidos_finalizados > 0
+                ? "⚠️ Envío bloqueado: los $omitidos_finalizados alumnos seleccionados pertenecen a grupos o matrículas ya finalizados. Si realmente deseas enviarles correo, marca 'Incluir grupos finalizados'."
+                : "❌ No se pudo enviar ningún e-mail. Verifique las direcciones de correo de los alumnos seleccionados.";
             $tipo_resultado = "danger";
         }
     }
@@ -200,17 +247,33 @@ $where = ["1=1"];
 $params = [];
 
 if (!empty($search_params['n_accion'])) {
-    $where[] = "(af.num_accion LIKE ? OR af.codigo_af LIKE ? OR af.titulo LIKE ?)";
-    $params[] = '%' . $search_params['n_accion'] . '%';
-    $params[] = '%' . $search_params['n_accion'] . '%';
-    $params[] = '%' . $search_params['n_accion'] . '%';
+    $qAcc = '%' . $search_params['n_accion'] . '%';
+    $where[] = "(af.num_accion LIKE ? OR af.abreviatura LIKE ? OR af.titulo LIKE ? OR c.nombre_corto LIKE ? OR c.nombre_largo LIKE ?)";
+    $params[] = $qAcc;
+    $params[] = $qAcc;
+    $params[] = $qAcc;
+    $params[] = $qAcc;
+    $params[] = $qAcc;
 }
 if (!empty($search_params['n_grupo'])) {
-    $where[] = "g.numero_grupo LIKE ?";
-    $params[] = '%' . $search_params['n_grupo'] . '%';
+    $gRaw = trim($search_params['n_grupo']);
+    $gNum = ltrim(strtoupper($gRaw), 'G');
+    $where[] = "(g.numero_grupo = ? OR g.numero_grupo = ? OR g.numero_grupo = ?)";
+    $params[] = $gRaw;
+    $params[] = $gNum;
+    $params[] = 'G' . $gNum;
+}
+// Por defecto excluir grupos anteriores ya finalizados y matrículas cerradas/finalizadas
+if (empty($search_params['incluir_finalizados']) && empty($search_params['fin_hasta'])) {
+    $where[] = "(g.fecha_fin IS NULL OR g.fecha_fin >= CURDATE())";
+    $where[] = "UPPER(COALESCE(g.situacion, '')) NOT IN ('FINALIZADO', 'FINALIZADA', 'CERRADO', 'CERRADA', 'CANCELADO', 'CANCELADA', 'ANULADO', 'ANULADA')";
+    if (empty($search_params['estado'])) {
+        $where[] = "UPPER(COALESCE(m.estado, '')) NOT IN ('FINALIZADO', 'FINALIZADA', 'BAJA', 'ABANDONO', 'CANCELADA', 'ANULADA')";
+    }
 }
 if (!empty($search_params['convocatoria'])) {
-    $where[] = "(g.convocatoria_id = ? OR m.convocatoria_id = ?)";
+    $where[] = "(g.convocatoria_id = ? OR m.convocatoria_id = ? OR p.convocatoria_id = ?)";
+    $params[] = (int)$search_params['convocatoria'];
     $params[] = (int)$search_params['convocatoria'];
     $params[] = (int)$search_params['convocatoria'];
 }
@@ -219,8 +282,9 @@ if (!empty($search_params['plan'])) {
     $params[] = (int)$search_params['plan'];
 }
 if (!empty($search_params['modalidad'])) {
-    $where[] = "COALESCE(af.modalidad, g.modalidad) = ?";
-    $params[] = $search_params['modalidad'];
+    $modNorm = str_replace(['á','é','í','ó','ú','Á','É','Í','Ó','Ú'], ['a','e','i','o','u','a','e','i','o','u'], mb_strtolower($search_params['modalidad'], 'UTF-8'));
+    $where[] = "REPLACE(REPLACE(LOWER(COALESCE(NULLIF(TRIM(af.modalidad), ''), NULLIF(TRIM(g.modalidad), ''))), 'ó', 'o'), 'á', 'a') LIKE ?";
+    $params[] = '%' . $modNorm . '%';
 }
 if (!empty($search_params['inicio_desde'])) {
     $where[] = "g.fecha_inicio >= ?";
@@ -252,7 +316,7 @@ if (!empty($search_params['comercial'])) {
     $params[] = (int)$search_params['comercial'];
 }
 if (!empty($search_params['tutor'])) {
-    $where[] = "(g.tutor_id = ? OR af.tutor_id = ?)";
+    $where[] = "(g.tutor_id = ? OR g.tutor_id_2 = ?)";
     $params[] = (int)$search_params['tutor'];
     $params[] = (int)$search_params['tutor'];
 }
@@ -311,7 +375,7 @@ if ($search_performed) {
                    a.id as alumno_id, CONCAT(a.primer_apellido, ' ', COALESCE(a.segundo_apellido, ''), ', ', a.nombre) as alumno_apellidos_nombre,
                    a.nombre as alumno_nombre, a.email, a.dni,
                    g.id as grupo_id, g.numero_grupo, g.fecha_inicio as grupo_inicio, g.fecha_fin as grupo_fin,
-                   af.num_accion, af.codigo_af, af.titulo as af_titulo,
+                   af.num_accion, af.abreviatura, af.titulo as af_titulo,
                    c.nombre_largo as curso_titulo,
                    p.nombre as plan_nombre,
                    COALESCE(e.nombre, a.centro_trabajo) as empresa_nombre
@@ -772,6 +836,12 @@ if ($search_performed) {
                             <label>Fecha diploma desde:</label><input type="date" name="diploma_desde" value="<?= htmlspecialchars($search_params['diploma_desde']) ?>" class="form-control">
                             <label>hasta:</label><input type="date" name="diploma_hasta" value="<?= htmlspecialchars($search_params['diploma_hasta']) ?>" class="form-control">
                         </div>
+                        <div class="form-group" style="margin-left: 12px;">
+                            <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: #b45309; font-weight: 700;">
+                                <input type="checkbox" name="incluir_finalizados" value="1" <?= !empty($search_params['incluir_finalizados']) ? 'checked' : '' ?>>
+                                Incluir grupos anteriores/finalizados
+                            </label>
+                        </div>
                         <div style="font-size: 0.75rem; color: #64748b; margin-left: auto;">
                             Variables dinámicas disponibles: <code>{nombre}</code>, <code>{curso}</code>, <code>{grupo}</code>, <code>{usuario}</code>, <code>{contrasena}</code>, <code>{url}</code>, <code>{fecha_inicio}</code>
                         </div>
@@ -862,7 +932,7 @@ if ($search_performed) {
                                             <input type="checkbox" name="selected_matriculas[]" value="<?= $al['matricula_id'] ?>" class="student-checkbox">
                                         </td>
                                         <td><?= htmlspecialchars($al['plan_nombre'] ?? '-') ?></td>
-                                        <td><strong><?= htmlspecialchars($al['num_accion'] ?: ($al['codigo_af'] ?: '-')) ?></strong></td>
+                                        <td><strong><?= htmlspecialchars($al['num_accion'] ?: ($al['abreviatura'] ?: '-')) ?></strong></td>
                                         <td><span class="status-box bg-pink"><?= htmlspecialchars($al['numero_grupo'] ?? '-') ?></span></td>
                                         <td>
                                             <strong><?= htmlspecialchars($al['alumno_apellidos_nombre']) ?></strong>

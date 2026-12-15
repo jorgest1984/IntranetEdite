@@ -2,7 +2,7 @@
 // ficha_empresa.php - Ficha editable de Empresa (edición y alta nueva)
 require_once 'includes/auth.php';
 
-if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS])) {
     header("Location: dashboard.php");
     exit();
 }
@@ -57,6 +57,7 @@ if (!$is_new) {
 $campos = [
     'nombre'                       => trim($_POST['nombre']                        ?? ''),
     'cif'                          => trim($_POST['cif']                           ?? ''),
+    'num_afiliacion'               => trim($_POST['num_afiliacion']                ?? '') ?: null,
     'email'                        => trim($_POST['email']                         ?? ''),
     'telefono'                     => trim($_POST['telefono']                      ?? ''),
     'localidad'                    => trim($_POST['localidad']                     ?? ''),
@@ -92,9 +93,20 @@ $campos = [
 
 // Procesar formulario
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_once 'includes/empresa_helper.php';
+    $parsedEmp = extract_cif_and_clean_name($campos['nombre'], $campos['cif'] ?? '');
+    $campos['nombre'] = $parsedEmp['nombre'];
+    $campos['cif'] = $parsedEmp['cif'] !== '' ? $parsedEmp['cif'] : null;
+
     if (empty($campos['nombre'])) {
         $error = "La razón social es obligatoria.";
     } else {
+        $dupEmp = find_existing_empresa($pdo, $campos['nombre'], $campos['cif'] ?? '', $is_new ? 0 : (int)$empresa_id);
+        if ($dupEmp) {
+            $dupLabel = $dupEmp['nombre'] . (!empty($dupEmp['cif']) ? ' (' . $dupEmp['cif'] . ')' : '');
+            $error = "Ya existe una empresa registrada con ese CIF o razón social: {$dupLabel}.";
+            $duplicate_empresa_id = (int)$dupEmp['id'];
+        } else {
         try {
             if ($is_new) {
                 // INSERT nueva empresa
@@ -121,6 +133,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } catch (Exception $e) {
             $error = "Error al guardar: " . $e->getMessage();
+        }
         }
     }
 }
@@ -360,6 +373,9 @@ $page_title = $is_new ? 'Nueva Empresa' : 'Ficha Empresa';
             <div class="alert alert-error">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
                 <?= htmlspecialchars($error) ?>
+                <?php if (!empty($duplicate_empresa_id)): ?>
+                    <a href="ficha_empresa.php?id=<?= (int)$duplicate_empresa_id ?>" style="margin-left: 8px; color: #1d4ed8; text-decoration: underline; font-weight: 700;">Abrir ficha existente →</a>
+                <?php endif; ?>
             </div>
         <?php endif; ?>
         <?php if ($success): ?>
@@ -371,6 +387,63 @@ $page_title = $is_new ? 'Nueva Empresa' : 'Ficha Empresa';
 
         <?php if ($is_new || $empresa): ?>
         <div class="fe-card">
+            <style>
+                .fe-header {
+                    padding: 0.78rem 1.25rem !important;
+                    font-size: 0.95rem !important;
+                }
+                .fe-body {
+                    padding: 1rem 1.35rem 1.25rem !important;
+                }
+                .fe-body .form-grid {
+                    gap: 0.7rem 0.9rem !important;
+                    align-items: end !important;
+                }
+                .fe-body .section-header-custom {
+                    margin: 0.55rem 0 0.15rem !important;
+                    font-size: 0.73rem !important;
+                    padding: 1px 0 1px 8px !important;
+                    letter-spacing: 0.04em !important;
+                }
+                .fe-body .section-header-custom:first-child {
+                    margin-top: 0 !important;
+                }
+                .fe-body .form-group-custom {
+                    margin: 0 !important;
+                    min-width: 0;
+                }
+                .fe-body .form-group-custom label {
+                    font-size: 0.7rem !important;
+                    margin-bottom: 3px !important;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .fe-body .form-group-custom input[type="text"],
+                .fe-body .form-group-custom input[type="email"],
+                .fe-body .form-group-custom input[type="tel"],
+                .fe-body .form-group-custom select,
+                .fe-body .form-group-custom textarea {
+                    width: 100% !important;
+                    min-height: 38px !important;
+                    padding: 0.38rem 0.75rem !important;
+                    font-size: 0.86rem !important;
+                    box-sizing: border-box !important;
+                }
+                .fe-body .checkbox-group-custom {
+                    min-height: 38px !important;
+                    padding: 0.3rem 0.8rem !important;
+                    gap: 1rem !important;
+                    align-items: center !important;
+                }
+                .fe-body .checkbox-item {
+                    font-size: 0.78rem !important;
+                    margin: 0 !important;
+                }
+                .fe-footer {
+                    padding: 0.85rem 1.35rem !important;
+                }
+            </style>
             <div class="fe-header"><?= $page_mode_label ?></div>
 
             <form method="POST" id="formEmpresa" style="margin:0;">
@@ -380,14 +453,18 @@ $page_title = $is_new ? 'Nueva Empresa' : 'Ficha Empresa';
                         <!-- IDENTIFICACIÓN -->
                         <div class="section-header-custom">Identificación</div>
 
-                        <!-- Razón Social + CIF -->
-                        <div class="form-group-custom span-8">
+                        <!-- Razón Social + CIF + Nº Afiliación / CCC -->
+                        <div class="form-group-custom span-6">
                             <label>(*) Razón Social / Nombre:</label>
                             <input type="text" name="nombre" value="<?= htmlspecialchars($empresa['nombre'] ?? '') ?>" required>
                         </div>
-                        <div class="form-group-custom span-4">
+                        <div class="form-group-custom span-3">
                             <label>CIF:</label>
                             <input type="text" name="cif" value="<?= htmlspecialchars($empresa['cif'] ?? '') ?>">
+                        </div>
+                        <div class="form-group-custom span-3">
+                            <label>Nº Afiliación / CCC:</label>
+                            <input type="text" name="num_afiliacion" value="<?= htmlspecialchars($empresa['num_afiliacion'] ?? '') ?>" placeholder="Ej: 18/123456789">
                         </div>
 
                         <!-- Comercial + Atributos -->
@@ -444,7 +521,7 @@ $page_title = $is_new ? 'Nueva Empresa' : 'Ficha Empresa';
                             <input type="text" name="localidad" value="<?= htmlspecialchars($empresa['localidad'] ?? '') ?>">
                         </div>
                         <div class="form-group-custom span-3">
-                            <label>Código Postal (CP):</label>
+                            <label>C.P.:</label>
                             <input type="text" name="cp" value="<?= htmlspecialchars($empresa['cp'] ?? '') ?>">
                         </div>
                         <div class="form-group-custom span-4">

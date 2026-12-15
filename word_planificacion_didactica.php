@@ -2,6 +2,8 @@
 // word_planificacion_didactica.php
 require_once 'includes/auth.php';
 require_once 'includes/config.php';
+require_once 'includes/MixtaHelper.php';
+MixtaHelper::ensureSchema($pdo);
 
 if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_ADMINISTRATIVO])) {
     header("Location: dashboard.php");
@@ -17,8 +19,8 @@ if (!$grupo_id) {
 try {
     $stmt = $pdo->prepare("
         SELECT 
-            g.numero_grupo, g.fecha_inicio, g.fecha_fin,
-            af.id as accion_id, af.num_accion, 
+            g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.modalidad, g.horas_presenciales, g.horas_teleformacion,
+            af.id as accion_id, af.num_accion, af.modalidad as af_modalidad, af.p as af_p, af.t as af_t,
             conv.codigo_expediente, 
             af.abreviatura as curso_codigo, af.titulo as curso_titulo, af.duracion
         FROM grupos g
@@ -42,6 +44,18 @@ $expediente = strtoupper(htmlspecialchars($data['codigo_expediente'] ?? ''));
 $accion = htmlspecialchars($data['num_accion'] ?? '');
 $grupo = htmlspecialchars($data['numero_grupo'] ?? '');
 $duracion = floatval($data['duracion'] ?? 0);
+$objWord = MixtaHelper::getHorasObjetivo($data, [
+    'modalidad' => $data['af_modalidad'] ?? '',
+    'duracion' => $duracion,
+    'p' => $data['af_p'] ?? 0,
+    't' => $data['af_t'] ?? 0,
+]);
+$modalidadWord = $objWord['modalidad'];
+$esMixtaWord = $objWord['es_mixta'];
+$duracionTexto = MixtaHelper::formatHoras($duracion) . ' h';
+if ($esMixtaWord && ($objWord['presenciales'] > 0 || $objWord['teleformacion'] > 0)) {
+    $duracionTexto .= ' (' . MixtaHelper::formatHoras($objWord['presenciales']) . 'h Presencial + ' . MixtaHelper::formatHoras($objWord['teleformacion']) . 'h Teleformación)';
+}
 
 $fechaInicio = $data['fecha_inicio'] ? date('d/m/Y', strtotime($data['fecha_inicio'])) : '';
 $fechaFin = $data['fecha_fin'] ? date('d/m/Y', strtotime($data['fecha_fin'])) : '';
@@ -84,8 +98,17 @@ if (count($unidades) > 0 && $data['fecha_inicio'] && $data['fecha_fin'] && $dura
             $u_end = $u_start + $unit_seconds;
         }
         
+        $hu = MixtaHelper::getHorasUnidad($u, $modalidadWord);
+        $modUTxt = $hu['modalidad'];
+        if ($modUTxt === 'Mixta') {
+            $modUTxt = 'Mixta (' . MixtaHelper::formatHoras($hu['presenciales']) . 'h P / ' . MixtaHelper::formatHoras($hu['teleformacion']) . 'h T)';
+        }
+
         $unit_rows .= "<tr>";
         $unit_rows .= "<td class='sub-td'>" . htmlspecialchars($u['numero_unidad']) . ". " . htmlspecialchars($u['titulo']) . "</td>";
+        if ($esMixtaWord) {
+            $unit_rows .= "<td class='center-col'>" . htmlspecialchars($modUTxt) . "</td>";
+        }
         $unit_rows .= "<td class='center-col'>" . htmlspecialchars($u['horas']) . "</td>";
         $unit_rows .= "<td class='center-col'>" . date('d/m/Y', $u_start) . " al " . date('d/m/Y', $u_end) . "</td>";
         $unit_rows .= "</tr>";
@@ -95,7 +118,7 @@ if (count($unidades) > 0 && $data['fecha_inicio'] && $data['fecha_fin'] && $dura
         $current_start = $u_end + 86400; // add one day for the next start
     }
 } else {
-    $unit_rows = "<tr><td colspan='3' style='text-align:center;'>No hay unidades definidas para esta Acción Formativa o faltan fechas/horas.</td></tr>";
+    $unit_rows = "<tr><td colspan='" . ($esMixtaWord ? 4 : 3) . "' style='text-align:center;'>No hay unidades definidas para esta Acción Formativa o faltan fechas/horas.</td></tr>";
 }
 
 // Send headers for Word document
@@ -135,7 +158,7 @@ echo "<td><span class='label'>GRUPO:</span> " . $grupo . "</td>";
 echo "</tr>";
 echo "<tr><td colspan='3'>&nbsp;</td></tr>"; // Spacer
 echo "<tr>";
-echo "<td colspan='2'><span class='label'>DURACIÓN DE LA ESPECIALIDAD FORMATIVA:</span> " . $duracion . " h</td>";
+echo "<td colspan='2'><span class='label'>DURACIÓN / MODALIDAD:</span> " . htmlspecialchars($duracionTexto . " · " . $modalidadWord) . "</td>";
 echo "<td><span class='label'>FECHAS DE IMPARTICIÓN:</span> " . $fechas . "</td>";
 echo "</tr>";
 echo "<tr>";
@@ -153,9 +176,12 @@ echo "<h2>PLANIFICACIÓN DIDÁCTICA DEL CURSO COMPLETO</h2>";
 echo "<table class='data-table'>";
 echo "<thead>";
 echo "<tr>";
-echo "<th style='width: 50%;'>UNIDADES DIDÁCTICAS</th>";
-echo "<th style='width: 15%;'>HORAS</th>";
-echo "<th style='width: 35%;'>FECHAS</th>";
+echo "<th style='width: " . ($esMixtaWord ? '42%' : '50%') . ";'>UNIDADES DIDÁCTICAS</th>";
+if ($esMixtaWord) {
+    echo "<th style='width: 18%;'>MODALIDAD</th>";
+}
+echo "<th style='width: 12%;'>HORAS</th>";
+echo "<th style='width: " . ($esMixtaWord ? '28%' : '35%') . ";'>FECHAS</th>";
 echo "</tr>";
 echo "</thead>";
 echo "<tbody>";
@@ -164,8 +190,8 @@ echo $unit_rows;
 
 // Footer row
 echo "<tr>";
-echo "<td style='text-align: right; font-weight: bold;'>TOTAL</td>";
-echo "<td class='center-col' style='font-weight: bold;'>" . $duracion . " h</td>";
+echo "<td " . ($esMixtaWord ? "colspan='2' " : "") . "style='text-align: right; font-weight: bold;'>TOTAL</td>";
+echo "<td class='center-col' style='font-weight: bold;'>" . htmlspecialchars(MixtaHelper::formatHoras($duracion)) . " h</td>";
 echo "<td class='center-col' style='font-weight: bold;'>" . ($fechas ? $fechaInicio . " al " . $fechaFin : "") . "</td>";
 echo "</tr>";
 

@@ -3,7 +3,7 @@
 require_once 'includes/auth.php';
 require_once 'includes/config.php';
 
-if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_FORMADOR])) {
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_FORMADOR, ROLE_PRACTICAS, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
     echo json_encode(['success' => false, 'message' => 'Acceso denegado']);
     exit;
 }

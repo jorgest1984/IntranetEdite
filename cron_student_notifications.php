@@ -45,13 +45,16 @@ try {
         die("ERROR: Moodle no está configurado.\n");
     }
 
-    // 2. Obtener grupos activos o que hayan finalizado hace menos de 3 días para procesamiento robusto
-    $stmtGrupos = $pdo->query("SELECT g.*, af.id_plataforma as course_moodle_id, c.nombre_largo as curso_titulo
+    // 2. Obtener ÚNICAMENTE grupos actualmente en curso (nunca grupos ya finalizados ni futuros)
+    $stmtGrupos = $pdo->query("SELECT g.*, af.id_plataforma as course_moodle_id, COALESCE(NULLIF(TRIM(af.titulo), ''), c.nombre_largo) as curso_titulo
                                FROM grupos g
                                JOIN acciones_formativas af ON g.accion_id = af.id
-                               JOIN cursos c ON af.curso_id = c.id
-                               WHERE g.fecha_fin IS NOT NULL 
-                                 AND g.fecha_fin >= CURDATE() - INTERVAL 3 DAY");
+                               LEFT JOIN cursos c ON af.curso_id = c.id
+                               WHERE g.fecha_inicio IS NOT NULL
+                                 AND g.fecha_inicio <= CURDATE()
+                                 AND g.fecha_fin IS NOT NULL 
+                                 AND g.fecha_fin >= CURDATE()
+                                 AND UPPER(COALESCE(g.situacion, '')) NOT IN ('FINALIZADO', 'FINALIZADA', 'CERRADO', 'CERRADA', 'CANCELADO', 'CANCELADA', 'ANULADO', 'ANULADA')");
     $grupos = $stmtGrupos->fetchAll(PDO::FETCH_ASSOC);
 
     if (empty($grupos)) {
@@ -80,7 +83,7 @@ try {
         $fecha_fin = $grupo['fecha_fin'] ? date('Y-m-d', strtotime($grupo['fecha_fin'])) : null;
 
         // Obtener alumnos del grupo con todos sus campos de progreso
-        $stmtAl = $pdo->prepare("SELECT m.id as matricula_id, m.estado as matricula_estado, m.conectado, m.fecha_conectado,
+        $stmtAl = $pdo->prepare("SELECT m.id as matricula_id, m.estado as matricula_estado, m.conectado, m.fecha_conectado, m.diploma_entregado,
                                         m.notificacion_25_enviada, m.baja_25_enviada, m.notificacion_50_enviada, m.notificacion_fin_enviada,
                                         m.moodle_first_access, m.moodle_last_access, m.moodle_connected_time,
                                         m.moodle_e1_completed, m.moodle_e2_completed, m.moodle_e3_completed,
@@ -153,9 +156,10 @@ try {
             
             $estado_upper = strtoupper(trim((string)($alumno['matricula_estado'] ?? '')));
             $isBaja = in_array($estado_upper, ['BAJA', 'ABANDONO', 'CANCELADA', 'ANULADA']);
+            $isFinalizado = in_array($estado_upper, ['FINALIZADO', 'FINALIZADA', 'APTO', 'NO APTO', 'COMPLETADO', 'CERTIFICADO']) || !empty($alumno['diploma_entregado']);
 
-            if ($isBaja) {
-                // Alumno ya dado de baja o cancelado: no enviar notificaciones de hito
+            if ($isBaja || $isFinalizado) {
+                // Alumno dado de baja, cancelado o ya finalizado: no enviar notificaciones de hito
                 continue;
             }
 

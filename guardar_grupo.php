@@ -1,6 +1,8 @@
 <?php
 // guardar_grupo.php
 require_once 'includes/auth.php';
+require_once 'includes/MixtaHelper.php';
+MixtaHelper::ensureSchema($pdo);
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header("Location: grupos.php");
@@ -53,8 +55,12 @@ function check_and_add_columns($pdo) {
         'sesion_50' => "VARCHAR(100) NULL",
         'comunicado' => "TINYINT(1) DEFAULT 0",
         'fecha_comunicacion' => "DATE NULL",
+        'comunicado_participantes' => "TINYINT(1) DEFAULT 0",
+        'fecha_comunicacion_participantes' => "DATE NULL",
         'horas_tutorias_programadas' => "DECIMAL(10,2) DEFAULT 0.00",
         'horas_af' => "INT DEFAULT 0",
+        'horas_presenciales' => "DECIMAL(6,2) NULL DEFAULT NULL",
+        'horas_teleformacion' => "DECIMAL(6,2) NULL DEFAULT NULL",
         'provincia' => "VARCHAR(100) NULL",
         'sede' => "VARCHAR(150) NULL",
         'no_certificar' => "TINYINT(1) DEFAULT 0",
@@ -170,6 +176,23 @@ if (empty($expediente) && !empty($accion_id)) {
     } catch (Exception $e) {}
 }
 
+// Resolver horas_af: usar lo indicado por el usuario; si viene vacío o 0, heredar duración de acciones_formativas
+$horas_af_post = isset($_POST['horas_af']) && $_POST['horas_af'] !== '' ? (int)$_POST['horas_af'] : 0;
+if ($horas_af_post <= 0 && !empty($accion_id)) {
+    try {
+        $stmtDur = $pdo->prepare("SELECT duracion FROM acciones_formativas WHERE id = ?");
+        $stmtDur->execute([$accion_id]);
+        $afDur = (int)$stmtDur->fetchColumn();
+        if ($afDur > 0) {
+            $horas_af_post = $afDur;
+        }
+    } catch (Exception $e) {}
+}
+
+$fecha_comunicacion_post = !empty($_POST['fecha_comunicacion'])
+    ? $_POST['fecha_comunicacion']
+    : (!empty($_POST['fecha_communication']) ? $_POST['fecha_communication'] : null);
+
 $data = [
     'accion_id' => $accion_id,
     'numero_grupo' => $_POST['numero_grupo'] ?? '',
@@ -181,10 +204,12 @@ $data = [
     'fecha_mitad' => $fecha_1_2_curso,
     'fecha_7_dias' => $fecha_7_dias_fin,
     'fecha_fin' => $fecha_fin,
-    'modalidad' => $_POST['modalidad'] ?? '',
+    'modalidad' => MixtaHelper::normalizarModalidad($_POST['modalidad'] ?? 'Teleformación'),
     'asignacion' => $_POST['asignacion'] ?? '',
     'situacion' => $_POST['situacion'] ?? '',
-    'horas' => !empty($_POST['horas']) ? (int)$_POST['horas'] : 0,
+    'horas' => !empty($_POST['horas']) ? (int)$_POST['horas'] : $horas_af_post,
+    'horas_presenciales' => (isset($_POST['horas_presenciales']) && $_POST['horas_presenciales'] !== '') ? (float)$_POST['horas_presenciales'] : null,
+    'horas_teleformacion' => (isset($_POST['horas_teleformacion']) && $_POST['horas_teleformacion'] !== '') ? (float)$_POST['horas_teleformacion'] : null,
 
     'convocatoria_id' => !empty($_POST['convocatoria_id']) ? (int)$_POST['convocatoria_id'] : null,
     'plan_id' => !empty($_POST['plan_id']) ? (int)$_POST['plan_id'] : null,
@@ -197,8 +222,8 @@ $data = [
     'hay_desempleados' => $_POST['hay_desempleados'] ?? 'NO',
     'contestacion_ca' => $_POST['contestacion_ca'] ?? 'NO',
     'comunidad_autonoma' => $_POST['comunidad_autonoma'] ?? '',
-    'usuario_gestor' => $_POST['usuario_gestor'] ?? '',
-    'contrasena_gestor' => $_POST['contrasena_gestor'] ?? '',
+    'usuario_gestor' => trim($_POST['usuario_gestor'] ?? ''),
+    'contrasena_gestor' => trim($_POST['contrasena_gestor'] ?? ''),
     
     'plazo_hoja_seleccion' => !empty($_POST['plazo_hoja_seleccion']) ? $_POST['plazo_hoja_seleccion'] : null,
     'comunicacion_finalizacion' => !empty($_POST['comunicacion_finalizacion']) ? $_POST['comunicacion_finalizacion'] : null,
@@ -225,9 +250,11 @@ $data = [
     'sesion_50' => $_POST['sesion_50'] ?? '',
     
     'comunicado' => isset($_POST['comunicado']) ? 1 : 0,
-    'fecha_comunicacion' => !empty($_POST['fecha_comunicacion']) ? $_POST['fecha_comunicacion'] : null,
+    'fecha_comunicacion' => $fecha_comunicacion_post,
+    'comunicado_participantes' => isset($_POST['comunicado_participantes']) ? 1 : 0,
+    'fecha_comunicacion_participantes' => !empty($_POST['fecha_comunicacion_participantes']) ? $_POST['fecha_comunicacion_participantes'] : null,
     'horas_tutorias_programadas' => !empty($_POST['horas_tutorias_programadas']) ? (float)$_POST['horas_tutorias_programadas'] : 0.00,
-    'horas_af' => !empty($_POST['horas_af']) ? (int)$_POST['horas_af'] : 0,
+    'horas_af' => $horas_af_post,
     
     'provincia' => $_POST['provincia'] ?? '',
     'sede' => $_POST['sede'] ?? '',
@@ -295,6 +322,21 @@ $data = [
 ];
 
 try {
+    // Si estamos editando un grupo existente y el formulario no envió usuario/clave gestor, conservar los actuales
+    if ($id && ($data['usuario_gestor'] === '' || $data['contrasena_gestor'] === '')) {
+        $stmtCurInsp = $pdo->prepare("SELECT usuario_gestor, contrasena_gestor FROM grupos WHERE id = ?");
+        $stmtCurInsp->execute([$id]);
+        $curInsp = $stmtCurInsp->fetch(PDO::FETCH_ASSOC);
+        if ($curInsp) {
+            if ($data['usuario_gestor'] === '' && !empty($curInsp['usuario_gestor'])) {
+                $data['usuario_gestor'] = $curInsp['usuario_gestor'];
+            }
+            if ($data['contrasena_gestor'] === '' && !empty($curInsp['contrasena_gestor'])) {
+                $data['contrasena_gestor'] = $curInsp['contrasena_gestor'];
+            }
+        }
+    }
+
     if ($id) {
         // Update
         $fields = [];
@@ -312,30 +354,110 @@ try {
 
     $stmt = $pdo->prepare($sql);
     $stmt->execute($data);
-    $grupo_id_actual = $id ?: $pdo->lastInsertId();
+    $grupo_id_actual = $id ?: (int)$pdo->lastInsertId();
 
-    // Sincronizar inspector en Moodle de forma inmediata si se han proporcionado credenciales
-    if (!empty($_POST['usuario_gestor'])) {
+    // Generar automáticamente usuario/contraseña de inspector si faltan y aprovisionar en Moodle
+    require_once 'includes/inspector_helper.php';
+    ensure_group_inspector($pdo, (int)$grupo_id_actual, true);
+
+    // Programación automática de calendario de sesiones si se marcó en la ficha del grupo
+    if (!empty($_POST['cal_programar_auto']) && !empty($fecha_inicio) && !empty($fecha_fin) && strtotime($fecha_fin) >= strtotime($fecha_inicio)) {
         try {
-            require_once 'includes/moodle_api.php';
-            $moodle = new MoodleAPI($pdo);
-            if ($moodle->isConfigured()) {
-                $codigo_plat = $_POST['codigo_plat'] ?? ($_POST['id_plataforma'] ?? '');
-                if (empty($codigo_plat) && !empty($accion_id)) {
-                    $stmtCourse = $pdo->prepare("SELECT id_plataforma FROM acciones_formativas WHERE id = ?");
-                    $stmtCourse->execute([$accion_id]);
-                    $codigo_plat = $stmtCourse->fetchColumn();
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS calendario_sesiones (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    grupo_id INT NOT NULL,
+                    tipo_programa VARCHAR(50) NOT NULL DEFAULT 'Contratos programa',
+                    centro_id INT NULL,
+                    aula VARCHAR(100) NULL,
+                    fecha DATE NOT NULL,
+                    hora_inicio TIME NOT NULL,
+                    hora_fin TIME NOT NULL,
+                    duracion_minutos INT NOT NULL DEFAULT 60,
+                    publicado TINYINT(1) NOT NULL DEFAULT 1,
+                    creado_por INT NULL,
+                    creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_cal_grupo_fecha (grupo_id, fecha)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            ");
+
+            $cal_h = max(0, min(23, (int)($_POST['cal_hora_comienzo'] ?? 9)));
+            $cal_m = max(0, min(59, (int)($_POST['cal_minuto_comienzo'] ?? 0)));
+            $cal_dh = max(0, min(23, (int)($_POST['cal_duracion_horas'] ?? 1)));
+            $cal_dm = max(0, min(59, (int)($_POST['cal_duracion_minutos'] ?? 30)));
+            $cal_dur_min = ($cal_dh * 60) + $cal_dm;
+
+            if ($cal_dur_min > 0) {
+                $cal_rep = $_POST['cal_repetir_cada'] ?? 'seleccionados';
+                $dias_iso = [];
+                if ($cal_rep === 'todos') {
+                    $dias_iso = [1, 2, 3, 4, 5, 6, 7];
+                } elseif ($cal_rep === 'lv') {
+                    $dias_iso = [1, 2, 3, 4, 5];
+                } elseif ($cal_rep === 'finde') {
+                    $dias_iso = [6, 7];
+                } else {
+                    if ($data['dias_lunes']) $dias_iso[] = 1;
+                    if ($data['dias_martes']) $dias_iso[] = 2;
+                    if ($data['dias_miercoles']) $dias_iso[] = 3;
+                    if ($data['dias_jueves']) $dias_iso[] = 4;
+                    if ($data['dias_viernes']) $dias_iso[] = 5;
+                    if ($data['dias_sabado']) $dias_iso[] = 6;
+                    if ($data['dias_domingo']) $dias_iso[] = 7;
                 }
-                $cId = $moodle->findCourseId($codigo_plat);
-                if ($cId) {
-                    $moodleGroupId = !empty($_POST['id_plataforma']) && is_numeric($_POST['id_plataforma']) ? (int)$_POST['id_plataforma'] : null;
-                    $moodle->provisionInspector($cId, $moodleGroupId, $_POST['usuario_gestor'], $_POST['contrasena_gestor'] ?? '');
+
+                if (!empty($dias_iso)) {
+                    $cal_mod_sesion = MixtaHelper::normalizarModalidadItem($_POST['cal_modalidad_sesion'] ?? ($data['modalidad'] === 'Presencial' ? 'Presencial' : 'Teleformación'), 'Presencial');
+                    if ($cal_mod_sesion === 'Mixta') $cal_mod_sesion = 'Presencial';
+
+                    if (!empty($_POST['cal_sustituir'])) {
+                        $pdo->prepare("DELETE FROM calendario_sesiones WHERE grupo_id = ? AND modalidad = ?")->execute([$grupo_id_actual, $cal_mod_sesion]);
+                    }
+
+                    $festivos_set = [];
+                    if (!empty($_POST['cal_saltar_festivos'])) {
+                        try {
+                            $stFest = $pdo->query("SELECT fecha FROM calendario_dias WHERE es_nacional = 1 OR es_vacacion = 1");
+                            if ($stFest) $festivos_set = array_flip($stFest->fetchAll(PDO::FETCH_COLUMN));
+                        } catch (Throwable $eF) {}
+                    }
+
+                    $startSec = ($cal_h * 3600) + ($cal_m * 60);
+                    $endSec = $startSec + ($cal_dur_min * 60);
+                    $hIniStr = sprintf('%02d:%02d:00', $cal_h, $cal_m);
+                    $hFinStr = sprintf('%02d:%02d:00', floor(($endSec % 86400) / 3600), floor(($endSec % 3600) / 60));
+
+                    $stInsCal = $pdo->prepare("
+                        INSERT INTO calendario_sesiones (grupo_id, modalidad, tipo_programa, centro_id, aula, fecha, hora_inicio, hora_fin, duracion_minutos, publicado, creado_por)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ");
+
+                    $curr = strtotime($fecha_inicio);
+                    $endTs = strtotime($fecha_fin);
+                    $cal_tipo = trim($_POST['cal_tipo_programa'] ?? 'Contratos programa');
+                    $cal_aula = trim($_POST['cal_aula'] ?? '');
+                    $cal_pub = isset($_POST['cal_publicar']) ? 1 : 0;
+
+                    while ($curr <= $endTs) {
+                        $fStr = date('Y-m-d', $curr);
+                        $isoDow = (int)date('N', $curr);
+                        if (in_array($isoDow, $dias_iso, true) && !isset($festivos_set[$fStr])) {
+                            $stInsCal->execute([
+                                $grupo_id_actual, $cal_mod_sesion, $cal_tipo, $data['sede_id'], $cal_aula, $fStr,
+                                $hIniStr, $hFinStr, $cal_dur_min, $cal_pub, $_SESSION['user_id'] ?? null
+                            ]);
+                        }
+                        $curr = strtotime('+1 day', $curr);
+                    }
+
+                    $totalSes = (int)$pdo->query("SELECT COUNT(*) FROM calendario_sesiones WHERE grupo_id = " . (int)$grupo_id_actual)->fetchColumn();
+                    $pdo->prepare("UPDATE grupos SET total_sesiones = ? WHERE id = ?")->execute([$totalSes, $grupo_id_actual]);
                 }
             }
-        } catch (Exception $mEx) {}
+        } catch (Throwable $eCalSave) {}
     }
 
-    header("Location: relacion_alumnos.php?grupo_id=" . $grupo_id_actual . "&success=1");
+    header("Location: ficha_grupo_edicion.php?id=" . $grupo_id_actual . "&saved=1");
     exit();
 
 } catch (Exception $e) {

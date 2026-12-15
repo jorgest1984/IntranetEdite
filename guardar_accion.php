@@ -2,6 +2,8 @@
 // guardar_accion.php
 require_once 'includes/config.php';
 require_once 'includes/auth.php';
+require_once 'includes/MixtaHelper.php';
+MixtaHelper::ensureSchema($pdo);
 
 if (!has_permission([ROLE_ADMIN, ROLE_TUTOR, ROLE_COORD, ROLE_PRACTICAS, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
     header("Location: home.php");
@@ -23,11 +25,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'titulo' => $_POST['titulo'] ?? null,
         'abreviatura' => $_POST['abreviatura'] ?? null,
         'num_accion' => !empty($_POST['num_accion']) ? (int)$_POST['num_accion'] : 0,
-        'duracion' => !empty($_POST['duracion']) ? (int)$_POST['duracion'] : 0,
-        'p' => !empty($_POST['p']) ? (int)$_POST['p'] : 0,
-        'd' => !empty($_POST['d']) ? (int)$_POST['d'] : 0,
-        't' => !empty($_POST['t']) ? (int)$_POST['t'] : 0,
-        'modalidad' => $_POST['modalidad'] ?? null,
+        'duracion' => (isset($_POST['duracion']) && is_numeric($_POST['duracion'])) ? (float)$_POST['duracion'] : 0,
+        'p' => (isset($_POST['p']) && is_numeric($_POST['p'])) ? (float)$_POST['p'] : 0,
+        'd' => (isset($_POST['d']) && is_numeric($_POST['d'])) ? (float)$_POST['d'] : 0,
+        't' => (isset($_POST['t']) && is_numeric($_POST['t'])) ? (float)$_POST['t'] : 0,
+        'modalidad' => MixtaHelper::normalizarModalidad($_POST['modalidad'] ?? 'Teleformación'),
         'sede_id' => !empty($_POST['sede_id']) ? (int)$_POST['sede_id'] : null,
         'familia_profesional' => $_POST['familia_profesional'] ?? null,
         'horas_teoricas' => !empty($_POST['horas_teoricas']) ? (int)$_POST['horas_teoricas'] : 0,
@@ -286,6 +288,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $stmt->execute($data);
         
         $new_id = $id ? $id : $pdo->lastInsertId();
+
+        // Mantener sincronizada la tabla maestra 'cursos' con el título/abreviatura de la AF
+        if ($new_id && !empty($data['titulo'])) {
+            try {
+                $stmtCid = $pdo->prepare("SELECT curso_id FROM acciones_formativas WHERE id = ?");
+                $stmtCid->execute([$new_id]);
+                $cid = (int)$stmtCid->fetchColumn();
+                if ($cid > 0) {
+                    $pdo->prepare("UPDATE cursos SET nombre_largo = ?, nombre_corto = COALESCE(NULLIF(?, ''), nombre_corto) WHERE id = ?")
+                        ->execute([$data['titulo'], trim($data['abreviatura'] ?? ''), $cid]);
+                }
+            } catch (Throwable $eSync) {}
+        }
         
         // Audit log
         audit_log($pdo, $id ? 'UPDATE' : 'INSERT', 'acciones_formativas', $new_id, null, $data);

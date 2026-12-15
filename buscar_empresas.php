@@ -2,7 +2,7 @@
 // buscar_empresas.php
 require_once 'includes/auth.php';
 
-if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_LECTURA])) {
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_LECTURA, ROLE_PRACTICAS])) {
     header("Location: dashboard.php");
     exit();
 }
@@ -279,6 +279,55 @@ $current_page = 'buscar_empresas.php';
             background-color: rgba(0, 108, 228, 0.015);
         }
 
+        .empresas-top-scroll {
+            overflow-x: auto;
+            overflow-y: hidden;
+            width: 100%;
+            height: 14px;
+            margin-bottom: 8px;
+        }
+        .empresas-top-scroll-inner {
+            height: 1px;
+        }
+        .empresas-table-scroll {
+            overflow-x: auto !important;
+            overflow-y: auto !important;
+            max-height: 68vh;
+            width: 100%;
+            max-width: 100%;
+            border-radius: 10px;
+            border: 1px solid var(--border-color);
+            -webkit-overflow-scrolling: touch;
+        }
+        .empresas-table-scroll .table-premium thead th {
+            position: sticky;
+            top: 0;
+            z-index: 10;
+            background: #f8fafc;
+        }
+        .dark-theme .empresas-table-scroll .table-premium thead th {
+            background: #111a2e !important;
+        }
+        .empresas-top-scroll::-webkit-scrollbar,
+        .empresas-table-scroll::-webkit-scrollbar {
+            height: 10px;
+            width: 10px;
+        }
+        .empresas-top-scroll::-webkit-scrollbar-track,
+        .empresas-table-scroll::-webkit-scrollbar-track {
+            background: rgba(148, 163, 184, 0.14);
+            border-radius: 999px;
+        }
+        .empresas-top-scroll::-webkit-scrollbar-thumb,
+        .empresas-table-scroll::-webkit-scrollbar-thumb {
+            background: rgba(100, 116, 139, 0.5);
+            border-radius: 999px;
+        }
+        .empresas-top-scroll::-webkit-scrollbar-thumb:hover,
+        .empresas-table-scroll::-webkit-scrollbar-thumb:hover {
+            background: rgba(0, 108, 228, 0.75);
+        }
+
         @media print {
             .sidebar, .main-content > div:first-child, .search-card-premium, .results-header-premium form { display: none !important; }
             .results-section-premium { border: none; box-shadow: none; max-width: 100%; }
@@ -304,7 +353,64 @@ $current_page = 'buscar_empresas.php';
                 </a>
             </div>
             
-            <div style="padding: 0 2rem 2rem;">
+            <style>
+                .search-card-premium {
+                    margin-bottom: 1.25rem !important;
+                    border-radius: 16px !important;
+                }
+                .search-card-premium .card-header-premium {
+                    padding: 0.75rem 1.25rem !important;
+                }
+                .search-card-premium .card-header-premium h2 {
+                    font-size: 0.95rem !important;
+                    margin: 0 !important;
+                }
+                .search-card-premium .form-grid {
+                    padding: 1rem 1.25rem !important;
+                    gap: 0.65rem 0.85rem !important;
+                    align-items: end !important;
+                }
+                .search-card-premium .section-header-custom {
+                    margin: 0.45rem 0 0.1rem !important;
+                    font-size: 0.72rem !important;
+                    padding: 1px 0 1px 8px !important;
+                    letter-spacing: 0.04em !important;
+                }
+                .search-card-premium .form-group-custom {
+                    margin: 0 !important;
+                    min-width: 0;
+                }
+                .search-card-premium .form-group-custom label {
+                    font-size: 0.7rem !important;
+                    margin-bottom: 3px !important;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .search-card-premium .form-group-custom input,
+                .search-card-premium .form-group-custom select {
+                    width: 100% !important;
+                    min-height: 36px !important;
+                    padding: 0.36rem 0.7rem !important;
+                    font-size: 0.85rem !important;
+                    box-sizing: border-box !important;
+                }
+                .emp-actions-compact {
+                    padding: 0.75rem 1.25rem !important;
+                    background: rgba(0, 108, 228, 0.03);
+                    border-top: 1px solid var(--border-color);
+                    display: flex;
+                    justify-content: flex-end;
+                    gap: 0.75rem;
+                    align-items: center;
+                    flex-wrap: wrap;
+                }
+                .emp-actions-compact .btn {
+                    padding: 0.48rem 1.25rem !important;
+                    font-size: 0.84rem !important;
+                }
+            </style>
+            <div style="padding: 0 1.25rem 1.5rem;">
                 <!-- PANEL DE BÚSQUEDA -->
                 <div class="search-card-premium">
                     <div class="card-header-premium">
@@ -344,7 +450,7 @@ $current_page = 'buscar_empresas.php';
                                 <input type="text" name="localidad" value="<?= htmlspecialchars($_GET['localidad'] ?? '') ?>">
                             </div>
                             <div class="form-group-custom span-2">
-                                <label>Código Postal (C.P.):</label>
+                                <label>C.P.:</label>
                                 <input type="text" name="cp" value="<?= htmlspecialchars($_GET['cp'] ?? '') ?>">
                             </div>
                             <div class="form-group-custom span-3">
@@ -425,14 +531,17 @@ $current_page = 'buscar_empresas.php';
                         </div>
 
                         <!-- ACCIONES DE BÚSQUEDA -->
-                        <div style="padding: 1.5rem 2rem; background: rgba(0, 108, 228, 0.03); border-top: 1px solid var(--border-color); display: flex; justify-content: center; gap: 1rem; align-items: center;">
-                            <button type="submit" class="btn btn-primary">
-                                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align: middle;"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-                                Buscar
-                            </button>
+                        <div class="emp-actions-compact">
+                            <?php if (!empty($_GET['buscar'])): ?>
+                                <a href="buscar_empresas.php<?= $is_subvencionada ? '?context=subvencionada' : '' ?>" class="btn btn-glass" style="border: 1px solid var(--border-color); text-decoration: none;">Limpiar</a>
+                            <?php endif; ?>
                             <button type="button" class="btn btn-glass" onclick="window.print()" style="border: 1px solid var(--border-color);">
-                                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align: middle;"><path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/></svg>
+                                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" style="vertical-align: middle;"><path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/></svg>
                                 Imprimir
+                            </button>
+                            <button type="submit" class="btn btn-primary">
+                                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" style="vertical-align: middle;"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+                                Buscar
                             </button>
                         </div>
                     </form>
@@ -447,8 +556,10 @@ $current_page = 'buscar_empresas.php';
                         </label>
                     </div>
                     
-                    <div style="padding: 1.5rem; overflow-x: auto;">
-                        <table class="table-premium">
+                    <div style="padding: 1.25rem 1.5rem;">
+                        <div class="empresas-top-scroll" id="empresasTopScroll"><div class="empresas-top-scroll-inner" id="empresasTopScrollInner"></div></div>
+                        <div class="empresas-table-scroll" id="empresasTableScroll">
+                        <table class="table-premium no-responsive">
                             <thead>
                                 <tr>
                                     <th><svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>Razón social</th>
@@ -510,7 +621,35 @@ $current_page = 'buscar_empresas.php';
                                 <?php endif; ?>
                             </tbody>
                         </table>
+                        </div>
                     </div>
+                    <script>
+                    (function() {
+                        const topScroll = document.getElementById('empresasTopScroll');
+                        const topInner = document.getElementById('empresasTopScrollInner');
+                        const mainScroll = document.getElementById('empresasTableScroll');
+                        if (!topScroll || !topInner || !mainScroll) return;
+                        function syncWidth() {
+                            const tbl = mainScroll.querySelector('table');
+                            if (tbl) topInner.style.width = tbl.scrollWidth + 'px';
+                        }
+                        syncWidth();
+                        window.addEventListener('resize', syncWidth);
+                        let syncing = false;
+                        topScroll.addEventListener('scroll', function() {
+                            if (syncing) return;
+                            syncing = true;
+                            mainScroll.scrollLeft = topScroll.scrollLeft;
+                            syncing = false;
+                        });
+                        mainScroll.addEventListener('scroll', function() {
+                            if (syncing) return;
+                            syncing = true;
+                            topScroll.scrollLeft = mainScroll.scrollLeft;
+                            syncing = false;
+                        });
+                    })();
+                    </script>
                 </div>
 
                 <div style="text-align: center; margin-top: 1rem; margin-bottom: 2rem;">

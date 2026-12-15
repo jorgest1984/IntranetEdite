@@ -4,8 +4,10 @@ header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
 header("Cache-Control: post-check=0, pre-check=0", false);
 header("Pragma: no-cache");
 require_once 'includes/auth.php';
+require_once 'includes/MixtaHelper.php';
+MixtaHelper::ensureSchema($pdo);
 
-if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_FORMADOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS])) {
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_FORMADOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS, ROLE_TUTOR])) {
     header("Location: dashboard.php");
     exit();
 }
@@ -39,7 +41,7 @@ try {
     if ($stmtC) { $centros = $stmtC->fetchAll(); }
 } catch (Throwable $e) { }
 
-$modalidades = ['Teleformacion', 'Presencial', 'Mixta', 'Aula Virtual'];
+$modalidades = ['Teleformación', 'Presencial', 'Mixta', 'Aula Virtual'];
 $niveles = ['Básico', 'Medio', 'Medio-superior', 'Superior'];
 $prioridades = ['Alta', 'Media', 'Baja'];
 $estados = ['No programable', 'Programable', 'En curso', 'Finalizado'];
@@ -86,7 +88,7 @@ $grupos = [];
 $id = isset($_GET['id']) ? (int)$_GET['id'] : null;
 if ($id) {
     try {
-        $stmt = $pdo->prepare("SELECT * FROM acciones_formativas WHERE id = ?");
+        $stmt = $pdo->prepare("SELECT af.*, COALESCE(NULLIF(TRIM(af.titulo), ''), c.nombre_largo) as titulo, COALESCE(NULLIF(TRIM(af.abreviatura), ''), c.nombre_corto) as abreviatura FROM acciones_formativas af LEFT JOIN cursos c ON af.curso_id = c.id WHERE af.id = ?");
         $stmt->execute([$id]);
         $accion = $stmt->fetch();
         if (!$accion) {
@@ -108,7 +110,11 @@ if ($id) {
         }
 
         // Fetch groups
-        $stmtGrupos = $pdo->prepare("SELECT g.*, e.nombre as centro_nombre, CONCAT(u.nombre, ' ', u.apellidos) as tutor_nombre 
+        $stmtGrupos = $pdo->prepare("SELECT g.*, e.nombre as centro_nombre, CONCAT(u.nombre, ' ', u.apellidos) as tutor_nombre,
+                                            (SELECT COUNT(*) FROM matriculas m_i WHERE m_i.grupo_id = g.id) as total_inscritos,
+                                            (SELECT COUNT(*) FROM matriculas m_a WHERE m_a.grupo_id = g.id AND UPPER(TRIM(m_a.estado)) IN ('ACTIVO', 'ADMITIDO', 'EMPLEADO EN CURSO', 'FINALIZADO', 'FINALIZADA', 'FINALIZADO SOBRANTE')) as total_admitidos,
+                                            (SELECT COUNT(*) FROM matriculas m_f WHERE m_f.grupo_id = g.id AND UPPER(TRIM(m_f.estado)) IN ('FINALIZADO', 'FINALIZADA', 'FINALIZADO SOBRANTE')) as total_finalizados,
+                                            (SELECT COUNT(*) FROM matriculas m_b WHERE m_b.grupo_id = g.id AND UPPER(TRIM(m_b.estado)) IN ('ABANDONO', 'BAJA', 'BAJA POR COLOCACIÓN', 'CANCELADA', 'ANULADA')) as total_abandonos
                                     FROM grupos g 
                                     LEFT JOIN empresas e ON g.centro_id = e.id 
                                     LEFT JOIN usuarios u ON g.tutor_id = u.id 
@@ -153,7 +159,7 @@ if ($id) {
             $sqlSeguimiento .= " AND m.grupo_id = ?";
             $paramsSeguimiento[] = $grupo_sel_id;
         }
-        $sqlSeguimiento .= " ORDER BY a.nombre ASC, a.primer_apellido ASC";
+        $sqlSeguimiento .= " ORDER BY a.nombre ASC, a.primer_apellido ASC, a.segundo_apellido ASC";
 
         $stmtSeguimiento = $pdo->prepare($sqlSeguimiento);
         $stmtSeguimiento->execute($paramsSeguimiento);
@@ -179,7 +185,24 @@ if ($id) {
         }
 
         if ($needs_sync && $moodle_connected) {
-            $courseMoodleId = !empty($af['moodle_id']) ? (int)$af['moodle_id'] : (int)($af['id_plataforma'] ?? 0);
+            $courseMoodleId = 0;
+            if ($grupo_sel_id > 0) {
+                $stmtG = $pdo->prepare("SELECT codigo_plat, id_plataforma FROM grupos WHERE id = ?");
+                $stmtG->execute([$grupo_sel_id]);
+                if ($gRow = $stmtG->fetch()) {
+                    $courseMoodleId = (int)($gRow['codigo_plat'] ?: $gRow['id_plataforma']);
+                }
+            }
+            if (!$courseMoodleId) {
+                $stmtG = $pdo->prepare("SELECT codigo_plat, id_plataforma FROM grupos WHERE accion_id = ? AND ((codigo_plat IS NOT NULL AND codigo_plat != '') OR (id_plataforma IS NOT NULL AND id_plataforma > 0)) ORDER BY id ASC LIMIT 1");
+                $stmtG->execute([$id]);
+                if ($gRow = $stmtG->fetch()) {
+                    $courseMoodleId = (int)($gRow['codigo_plat'] ?: $gRow['id_plataforma']);
+                }
+            }
+            if (!$courseMoodleId) {
+                $courseMoodleId = !empty($af['moodle_id']) ? (int)$af['moodle_id'] : (int)($af['id_plataforma'] ?? 0);
+            }
             if (!$courseMoodleId && !empty($af['abreviatura'])) {
                 $courseMoodleId = (int)$moodleDb->findCourseId($af['abreviatura']);
             }
@@ -196,7 +219,7 @@ if ($id) {
                         $updM = $pdo->prepare("UPDATE matriculas m
                             JOIN alumnos a ON m.alumno_id = a.id
                             JOIN grupos g ON m.grupo_id = g.id
-                            SET m.moodle_first_access = ?, m.moodle_last_access = ?, m.moodle_connected_time = ?, 
+                            SET m.moodle_first_access = ?, m.moodle_last_access = ?, m.moodle_connected_time = GREATEST(COALESCE(m.moodle_connected_time, 0), ?), 
                                 m.moodle_progress = ?, m.moodle_m1_completed = ?, m.moodle_m2_completed = ?, m.moodle_m3_completed = ?, 
                                 m.moodle_e1_completed = ?, m.moodle_e2_completed = ?, m.moodle_e3_completed = ?, 
                                 m.moodle_e1_grade = ?, m.moodle_e2_grade = ?, m.moodle_e3_grade = ?, 
@@ -217,7 +240,7 @@ if ($id) {
                             ]);
                         }
                         // Recargar el array $alumnos_seguimiento ya actualizado
-                        $stmtSeguimiento->execute([$id]);
+                        $stmtSeguimiento->execute($paramsSeguimiento);
                         $alumnos_seguimiento = $stmtSeguimiento->fetchAll();
                     }
                 }
@@ -604,9 +627,24 @@ try {
             letter-spacing: 0.5px;
         }
 
-        .form-group input:not([type="checkbox"]):not([type="radio"]) {
+        .form-group input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) {
             width: 100%;
-            padding: 0.5rem 0.75rem;
+            padding: 0.45rem 0.85rem !important;
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            font-size: 0.875rem;
+            background: rgba(248, 250, 252, 0.8);
+            color: var(--text-color);
+            transition: all 0.2s ease;
+            box-sizing: border-box;
+            height: 42px;
+            line-height: 1.4 !important;
+            outline: none;
+        }
+
+        .form-group input[type="file"] {
+            width: 100%;
+            padding: 0.4rem 0.65rem !important;
             border: 1px solid var(--border-color);
             border-radius: 8px;
             font-size: 0.85rem;
@@ -614,23 +652,24 @@ try {
             color: var(--text-color);
             transition: all 0.2s ease;
             box-sizing: border-box;
-            height: 38px;
+            height: 42px;
+            line-height: 1.4 !important;
             outline: none;
         }
 
         .form-group select {
             width: 100%;
-            padding: 0 2.5rem 0 0.75rem;
+            padding: 0 2.5rem 0 0.85rem !important;
             border: 1px solid var(--border-color);
             border-radius: 8px;
-            font-size: 0.85rem;
+            font-size: 0.875rem;
             background: rgba(248, 250, 252, 0.8);
             color: var(--text-color);
             transition: all 0.2s ease;
             box-sizing: border-box;
-            height: 38px;
+            height: 42px;
             outline: none;
-            line-height: 36px;
+            line-height: 1.4 !important;
         }
 
         .form-group input:not([type="checkbox"]):not([type="radio"]):focus, .form-group select:focus {
@@ -657,15 +696,19 @@ try {
             background-repeat: no-repeat !important;
             background-position: right 0.75rem center !important;
             background-size: 1.25rem !important;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
             padding-right: 2.5rem !important;
+            line-height: 1.4 !important;
         }
 
         .checkbox-group {
             display: flex;
             align-items: center;
             gap: 10px;
-            height: 100%;
-            padding-top: 1.7rem;
+            height: 42px;
+            margin-top: 1.4rem;
+            padding-top: 0;
         }
 
         .checkbox-group label {
@@ -1184,6 +1227,9 @@ try {
                 <h1>FICHA DE ACCIÓN FORMATIVA - CONTRATOS PROGRAMA</h1>
             </div>
             <div class="btn-group-header">
+                <?php if ($id): ?>
+                <a href="editar_unidades.php?id=<?= $id ?>" class="btn-header" style="background: #0284c7; color: #fff; border-color: #0369a1;"><i class="fas fa-layer-group"></i> Unidades Didácticas</a>
+                <?php endif; ?>
                 <a href="#" class="btn-header">Duplicar Acción Formativa</a>
                 <a href="#" class="btn-header">Duplicar en Bonificados</a>
                 <a href="#" class="btn-header">Peticiones</a>
@@ -1302,36 +1348,37 @@ try {
                         </div>
                         <div class="form-group form-col" style="width: 20%;">
                             <label>Grupos anteriores:</label>
-                            <span style="font-size: 0.9rem; color: #00008b;">0</span>
+                            <div style="height: 42px; display: flex; align-items: center; font-size: 0.95rem; font-weight: 700; color: #1e3a8a;"><?= count($grupos) ?></div>
                         </div>
                     </div>
 
+                    <?php $modAfNorm = MixtaHelper::normalizarModalidad($accion['modalidad'] ?? 'Teleformación'); ?>
                     <div class="form-row">
                         <div class="form-group form-col" style="width: 10%;">
                             <label>Duración:</label>
-                            <input type="number" name="duracion" value="<?= htmlspecialchars($accion['duracion'] ?? '60') ?>">
+                            <input type="number" name="duracion" id="af_duracion" step="0.5" min="0" value="<?= htmlspecialchars($accion['duracion'] ?? '60') ?>">
                         </div>
-                        <div class="form-group form-col" style="width: 10%;">
-                            <label>P.:</label>
-                            <input type="number" name="p" value="<?= htmlspecialchars($accion['p'] ?? '0') ?>">
+                        <div class="form-group form-col" style="width: 12%;">
+                            <label title="Horas Presenciales">P. (Presencial):</label>
+                            <input type="number" name="p" id="af_horas_p" step="0.5" min="0" value="<?= htmlspecialchars($accion['p'] ?? '0') ?>">
                         </div>
-                        <div class="form-group form-col" style="width: 10%;">
-                            <label>D.:</label>
-                            <input type="number" name="d" value="<?= htmlspecialchars($accion['d'] ?? '0') ?>">
+                        <div class="form-group form-col" style="width: 8%;">
+                            <label title="Horas Distancia">D.:</label>
+                            <input type="number" name="d" id="af_horas_d" step="0.5" min="0" value="<?= htmlspecialchars($accion['d'] ?? '0') ?>">
                         </div>
-                        <div class="form-group form-col" style="width: 10%;">
-                            <label>T.:</label>
-                            <input type="number" name="t" value="<?= htmlspecialchars($accion['t'] ?? '60') ?>">
+                        <div class="form-group form-col" style="width: 12%;">
+                            <label title="Horas Teleformación">T. (Teleform.):</label>
+                            <input type="number" name="t" id="af_horas_t" step="0.5" min="0" value="<?= htmlspecialchars($accion['t'] ?? '60') ?>">
                         </div>
-                        <div class="form-group form-col" style="width: 25%;">
+                        <div class="form-group form-col" style="width: 24%;">
                             <label>Modalidad:</label>
-                            <select name="modalidad">
+                            <select name="modalidad" id="af_modalidad_select">
                                 <?php foreach ($modalidades as $m): ?>
-                                    <option value="<?= $m ?>" <?= ($accion['modalidad'] ?? 'Teleformacion') == $m ? 'selected' : '' ?>><?= $m ?></option>
+                                    <option value="<?= $m ?>" <?= $modAfNorm === $m ? 'selected' : '' ?>><?= $m ?></option>
                                 <?php endforeach; ?>
                             </select>
                         </div>
-                        <div class="form-group form-col" style="width: 25%;">
+                        <div class="form-group form-col" style="width: 24%;">
                             <label>Centro Impartición:</label>
                             <select name="sede_id" id="af_sede_id_select">
                                 <option value="">Seleccione centro...</option>
@@ -1341,6 +1388,46 @@ try {
                             </select>
                         </div>
                     </div>
+                    <div id="af_mixta_aviso" style="display:none; margin: -6px 0 12px 0; padding: 8px 12px; border-radius: 6px; font-size: 0.82rem; font-weight: 600;"></div>
+                    <script>
+                    (function(){
+                        const mod = document.getElementById('af_modalidad_select');
+                        const dur = document.getElementById('af_duracion');
+                        const hp = document.getElementById('af_horas_p');
+                        const hd = document.getElementById('af_horas_d');
+                        const ht = document.getElementById('af_horas_t');
+                        const aviso = document.getElementById('af_mixta_aviso');
+                        function checkMixta() {
+                            if (!mod || !aviso) return;
+                            if (mod.value !== 'Mixta') {
+                                aviso.style.display = 'none';
+                                return;
+                            }
+                            const d = parseFloat(dur.value) || 0;
+                            const p = parseFloat(hp.value) || 0;
+                            const dist = parseFloat(hd.value) || 0;
+                            const t = parseFloat(ht.value) || 0;
+                            const suma = Math.round((p + dist + t) * 100) / 100;
+                            aviso.style.display = 'block';
+                            if (Math.abs(suma - d) > 0.01) {
+                                aviso.style.background = '#fffbeb';
+                                aviso.style.border = '1px solid #fcd34d';
+                                aviso.style.color = '#b45309';
+                                aviso.innerHTML = `⚠ Formación Mixta: Presencial (${p}h) + Teleformación (${t}h)${dist > 0 ? ' + Dist. ('+dist+'h)' : ''} = ${suma}h, frente a Duración total (${d}h). Puedes guardar igualmente.`;
+                            } else {
+                                aviso.style.background = '#ecfdf5';
+                                aviso.style.border = '1px solid #6ee7b7';
+                                aviso.style.color = '#047857';
+                                aviso.innerHTML = `✓ Formación Mixta cuadrada: ${p}h Presenciales + ${t}h Teleformación = ${d}h totales.`;
+                            }
+                        }
+                        if (mod) {
+                            mod.addEventListener('change', checkMixta);
+                            [dur, hp, hd, ht].forEach(el => el && el.addEventListener('input', checkMixta));
+                            checkMixta();
+                        }
+                    })();
+                    </script>
 
 
                     <div class="form-row">
@@ -1370,23 +1457,20 @@ try {
                     <div class="form-row">
                         <div class="form-group form-col" style="width: 50%;">
                             <label>Para presenciales:</label>
-                            <div style="display: flex; align-items: center; gap: 10px;">
-                                <span style="font-size: 0.85rem;">Horas teóricas:</span>
-                                <input type="number" name="horas_teoricas" value="<?= htmlspecialchars($accion['horas_teoricas'] ?? '0') ?>" style="width: 80px;">
-                                <span style="font-size: 0.85rem;">Horas prácticas:</span>
-                                <input type="number" name="horas_practicas" value="<?= htmlspecialchars($accion['horas_practicas'] ?? '0') ?>" style="width: 80px;">
+                            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                                <span style="font-size: 0.85rem; white-space: nowrap;">Horas teóricas:</span>
+                                <input type="number" name="horas_teoricas" value="<?= htmlspecialchars($accion['horas_teoricas'] ?? '0') ?>" style="width: 90px;">
+                                <span style="font-size: 0.85rem; white-space: nowrap;">Horas prácticas:</span>
+                                <input type="number" name="horas_practicas" value="<?= htmlspecialchars($accion['horas_practicas'] ?? '0') ?>" style="width: 90px;">
                             </div>
                         </div>
-                    </div>
-
-                    <div class="form-row">
                         <div class="form-group form-col" style="width: 50%;">
                             <label>Para cursos cortos:</label>
-                            <div style="display: flex; align-items: center; gap: 10px;">
-                                <span style="font-size: 0.85rem;">Días extra sin tutorización:</span>
-                                <input type="number" name="dias_extra" value="<?= htmlspecialchars($accion['dias_extra'] ?? '0') ?>" style="width: 80px;">
-                                <span style="font-size: 0.85rem;">Asignación:</span>
-                                <select name="asignacion" style="width: 150px;">
+                            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                                <span style="font-size: 0.85rem; white-space: nowrap;">Días extra sin tutorización:</span>
+                                <input type="number" name="dias_extra" value="<?= htmlspecialchars($accion['dias_extra'] ?? '0') ?>" style="width: 90px;">
+                                <span style="font-size: 0.85rem; white-space: nowrap;">Asignación:</span>
+                                <select name="asignacion" style="width: 160px;">
                                     <option value="<?= htmlspecialchars($accion['asignacion'] ?? '') ?>"><?= htmlspecialchars($accion['asignacion'] ?? '') ?></option>
                                 </select>
                             </div>
@@ -1425,8 +1509,11 @@ try {
                                         <td><?= htmlspecialchars($g['centro_nombre'] ?? '---') ?></td>
                                         <td><?= $g['fecha_inicio'] ? date('d/m/Y', strtotime($g['fecha_inicio'])) : '---' ?></td>
                                         <td><?= $g['fecha_fin'] ? date('d/m/Y', strtotime($g['fecha_fin'])) : '---' ?></td>
-                                        <td style="text-align:center;">
-                                            <span style="color:#1e40af;">0</span> / <span style="color:#166534;">0</span> / <span style="color:#64748b;">0</span>
+                                        <td style="text-align:center; font-weight:700;" title="Inscritos / Admitidos / Finalizados<?= !empty($g['total_abandonos']) ? ' (Abandonos/Bajas: ' . (int)$g['total_abandonos'] . ')' : '' ?>">
+                                            <span style="color:#1e40af;"><?= (int)($g['total_inscritos'] ?? 0) ?></span> / <span style="color:#166534;"><?= (int)($g['total_admitidos'] ?? 0) ?></span> / <span style="color:#0284c7;"><?= (int)($g['total_finalizados'] ?? 0) ?></span>
+                                            <?php if (!empty($g['total_abandonos'])): ?>
+                                                <span style="color:#dc2626; font-size:0.72rem; margin-left:4px;" title="Abandonos / Bajas">(<?= (int)$g['total_abandonos'] ?> bajas/ab.)</span>
+                                            <?php endif; ?>
                                         </td>
                                         <td style="font-weight:600;"><?= htmlspecialchars($g['tutor_nombre'] ?? '---') ?></td>
                                         <td><span class="badge-ficha badge-valido"><?= htmlspecialchars($g['situacion']) ?></span></td>
@@ -1675,7 +1762,9 @@ try {
                         <div class="editor-container">
                             <h2 class="section-title-blue">Objetivos específicos:</h2>
                             <textarea class="editor-textarea textarea-grey" name="objetivos_especificos" style="height: 120px;"><?= htmlspecialchars($accion['objetivos_especificos'] ?? "Saber hacer X\nConocer Y\n...") ?></textarea>
-                            <a href="editar_unidades.php?id=<?= $id ?>" class="link-units">Ver / Editar Unidades</a>
+                            <a href="editar_unidades.php?id=<?= $id ?>" class="link-units" style="display: inline-flex; align-items: center; gap: 6px; background: #0284c7; color: #fff; padding: 6px 14px; border-radius: 6px; font-weight: 700; text-decoration: none; margin-top: 8px;">
+                                <i class="fas fa-edit"></i> Ver / Editar Unidades Didácticas
+                            </a>
                         </div>
                     </div>
 
@@ -2375,7 +2464,9 @@ try {
                     foreach ($alumnos_seguimiento as $al) {
                         $suma_progreso += (int)$al['moodle_progress'];
                         $suma_tiempo += (int)$al['moodle_connected_time'];
-                        if ($al['moodle_aptitud'] === 'APTO') {
+                        $estSegUp = strtoupper(trim((string)($al['matricula_estado'] ?? '')));
+                        $isAbandonoSeg = (strpos($estSegUp, 'ABANDONO') !== false || strpos($estSegUp, 'BAJA') !== false);
+                        if (!$isAbandonoSeg && $al['moodle_aptitud'] === 'APTO') {
                             $aptos_count++;
                         }
                     }
@@ -2469,10 +2560,18 @@ try {
                                         $iniciales = strtoupper(substr($al['nombre'], 0, 1) . substr($al['primer_apellido'], 0, 1));
                                         $avatar_class = $avatars[$idx % count($avatars)];
                                         
-                                        // % Curso color
+                                        // % Curso calculado por horas conectadas / duración del curso
+                                        $af_duracion_hrs = (!empty($accion['duracion']) && (float)$accion['duracion'] > 0) ? (float)$accion['duracion'] : 50;
+                                        $conn_hrs = ((int)($al['moodle_connected_time'] ?? 0)) / 3600;
+                                        $curso_pct = min(100, max(0, round(($conn_hrs / $af_duracion_hrs) * 100, 1)));
                                         $p_color = '#ef4444'; // Red
-                                        if ($al['moodle_progress'] >= 80) $p_color = '#10b981'; // Green
-                                        elseif ($al['moodle_progress'] >= 40) $p_color = '#f59e0b'; // Amber
+                                        if ($curso_pct >= 80) $p_color = '#10b981'; // Green
+                                        elseif ($curso_pct >= 40) $p_color = '#f59e0b'; // Amber
+
+                                        // Contenidos % (M1=33%, M1+M2=66%, M1+M2+M3=100%)
+                                        $mods_done = ($al['moodle_m1_completed'] ? 1 : 0) + ($al['moodle_m2_completed'] ? 1 : 0) + ($al['moodle_m3_completed'] ? 1 : 0);
+                                        $mods_pct_map = [0 => 0, 1 => 33, 2 => 66, 3 => 100];
+                                        $mods_pct = $mods_pct_map[$mods_done];
 
                                         // Controles %
                                         $evals_done = ($al['moodle_e1_completed'] ? 1 : 0) + ($al['moodle_e2_completed'] ? 1 : 0) + ($al['moodle_e3_completed'] ? 1 : 0);
@@ -2502,9 +2601,9 @@ try {
                                             <td>
                                                 <div class="progress-container">
                                                     <div class="progress-bar-wrapper">
-                                                        <div class="progress-bar-fill" style="width: <?= (int)$al['moodle_progress'] ?>%; background-color: <?= $p_color ?>;"></div>
+                                                        <div class="progress-bar-fill" style="width: <?= $curso_pct ?>%; background-color: <?= $p_color ?>;"></div>
                                                     </div>
-                                                    <span class="progress-text"><?= (int)$al['moodle_progress'] ?>%</span>
+                                                    <span class="progress-text"><?= $curso_pct ?>%</span>
                                                 </div>
                                             </td>
                                             <td style="text-align: center; vertical-align: middle;">
@@ -2513,11 +2612,12 @@ try {
                                                     <span class="badge-content <?= $al['moodle_m2_completed'] ? 'completed' : 'pending' ?>" title="Visualización M2 (Módulo 2 / Tema 2)">M2</span>
                                                     <span class="badge-content <?= $al['moodle_m3_completed'] ? 'completed' : 'pending' ?>" title="Visualización M3 (Módulo 3 / Tema 3)">M3</span>
                                                 </div>
+                                                <div style="font-size: 0.72rem; font-weight: 700; color: #475569; margin-top: 2px;"><?= $mods_pct ?>%</div>
                                             </td>
                                             <td style="font-size: 0.75rem; white-space: nowrap; line-height: 1.4; color: #475569;">
-                                                E1: <strong><?= (!empty($al['moodle_e1_completed']) || ($al['moodle_e1_grade'] !== null && $al['moodle_e1_grade'] !== '')) ? (($al['moodle_e1_grade'] !== null && $al['moodle_e1_grade'] !== '') ? number_format(floor((float)$al['moodle_e1_grade']), 0) : '10') : '---' ?></strong><br>
-                                                E2: <strong><?= (!empty($al['moodle_e2_completed']) || ($al['moodle_e2_grade'] !== null && $al['moodle_e2_grade'] !== '')) ? (($al['moodle_e2_grade'] !== null && $al['moodle_e2_grade'] !== '') ? number_format(floor((float)$al['moodle_e2_grade']), 0) : '10') : '---' ?></strong><br>
-                                                E3: <strong><?= (!empty($al['moodle_e3_completed']) || ($al['moodle_e3_grade'] !== null && $al['moodle_e3_grade'] !== '')) ? (($al['moodle_e3_grade'] !== null && $al['moodle_e3_grade'] !== '') ? number_format(floor((float)$al['moodle_e3_grade']), 0) : '10') : '---' ?></strong>
+                                                E1: <strong><?= (!empty($al['moodle_e1_completed']) || ($al['moodle_e1_grade'] !== null && $al['moodle_e1_grade'] !== '')) ? (($al['moodle_e1_grade'] !== null && $al['moodle_e1_grade'] !== '') ? number_format(round((float)$al['moodle_e1_grade'], 1), 1) : '10.0') : '---' ?></strong><br>
+                                                E2: <strong><?= (!empty($al['moodle_e2_completed']) || ($al['moodle_e2_grade'] !== null && $al['moodle_e2_grade'] !== '')) ? (($al['moodle_e2_grade'] !== null && $al['moodle_e2_grade'] !== '') ? number_format(round((float)$al['moodle_e2_grade'], 1), 1) : '10.0') : '---' ?></strong><br>
+                                                E3: <strong><?= (!empty($al['moodle_e3_completed']) || ($al['moodle_e3_grade'] !== null && $al['moodle_e3_grade'] !== '')) ? (($al['moodle_e3_grade'] !== null && $al['moodle_e3_grade'] !== '') ? number_format(round((float)$al['moodle_e3_grade'], 1), 1) : '10.0') : '---' ?></strong>
                                             </td>
                                             <td>
                                                 <div class="progress-container">
@@ -2528,11 +2628,13 @@ try {
                                                 </div>
                                             </td>
                                             <td style="text-align: center; font-size: 0.95rem; font-weight: 800; color: #1e293b;">
-                                                <?= ($al['moodle_final_grade'] !== null) ? number_format(floor((float)$al['moodle_final_grade']), 0) : '---' ?>
+                                                <?= ($al['moodle_final_grade'] !== null) ? number_format(round((float)$al['moodle_final_grade'], 1), 1) : '---' ?>
                                             </td>
                                             <td style="text-align: center; white-space: nowrap;">
                                                 <?php 
-                                                $apt = $al['moodle_aptitud'] ?: 'PENDIENTE';
+                                                $estSegRowUp = strtoupper(trim((string)($al['matricula_estado'] ?? '')));
+                                                $isAbandonoRowSeg = (strpos($estSegRowUp, 'ABANDONO') !== false || strpos($estSegRowUp, 'BAJA') !== false);
+                                                $apt = $isAbandonoRowSeg ? 'NO APTO' : ($al['moodle_aptitud'] ?: 'PENDIENTE');
                                                 $apt_style = 'background-color: #f3f4f6; color: #4b5563; border: 1px solid #d1d5db;'; // PENDIENTE default
                                                 if ($apt === 'APTO') {
                                                     $apt_style = 'background-color: #dcfce7; color: #15803d; border: 1px solid #86efac;';
@@ -2564,7 +2666,7 @@ try {
                             </button>
                             <?php endif; ?>
                             
-                            <a href="pdf_informe_seguimiento.php?id=<?= $id ?><?= $grupo_sel_id > 0 ? '&grupo_id=' . $grupo_sel_id : '' ?>" target="_blank" class="btn-sync-moodle" style="background-color: #0f172a; border-color: #020617; text-decoration: none; color: white; display: inline-flex; align-items: center;" <?= empty($alumnos_seguimiento) ? 'onclick="event.preventDefault();"' : '' ?>>
+                            <a href="pdf_informe_seguimiento.php?af_id=<?= $id ?><?= $grupo_sel_id > 0 ? '&grupo_id=' . $grupo_sel_id : '' ?>" target="_blank" class="btn-sync-moodle" style="background-color: #0f172a; border-color: #020617; text-decoration: none; color: white; display: inline-flex; align-items: center;" <?= empty($alumnos_seguimiento) ? 'onclick="event.preventDefault();"' : '' ?>>
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" style="margin-right: 8px;">
                                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                                     <polyline points="7 10 12 15 17 10"></polyline>

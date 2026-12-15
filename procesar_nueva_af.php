@@ -3,6 +3,9 @@
 require_once 'includes/auth.php';
 require_once 'includes/config.php';
 require_once 'includes/moodle_api.php';
+require_once 'includes/MixtaHelper.php';
+
+MixtaHelper::ensureSchema($pdo);
 
 if (!has_permission([ROLE_ADMIN, ROLE_TUTOR, ROLE_COORD, ROLE_PRACTICAS])) {
     header("Location: home.php");
@@ -20,17 +23,26 @@ $titulo = $_POST['titulo'] ?? '';
 $abreviatura = $_POST['abreviatura'] ?? '';
 $num_accion = (isset($_POST['num_accion']) && is_numeric(trim($_POST['num_accion']))) ? (int)$_POST['num_accion'] : 0;
 $plan_id = (!empty($_POST['plan_id']) && is_numeric(trim($_POST['plan_id']))) ? (int)$_POST['plan_id'] : null;
-$modalidad = $_POST['modalidad'] ?? 'Teleformación';
+$modalidad = MixtaHelper::normalizarModalidad($_POST['modalidad'] ?? 'Teleformación');
 $sede_id = (!empty($_POST['sede_id']) && is_numeric(trim($_POST['sede_id']))) ? (int)$_POST['sede_id'] : null;
 
 // Si la modalidad es Teleformación y no se especificó sede_id, asignar por defecto Granada (ID 1)
-if (($modalidad === 'Teleformación' || $modalidad === 'Teleformacion') && !$sede_id) {
+if ($modalidad === 'Teleformación' && !$sede_id) {
     $stmtGra = $pdo->query("SELECT id FROM centros WHERE UPPER(nombre) LIKE '%GRANADA%' LIMIT 1");
     $graRow = $stmtGra->fetch();
     $sede_id = $graRow ? (int)$graRow['id'] : 1;
 }
 
-$duracion = (isset($_POST['duracion']) && is_numeric(trim($_POST['duracion']))) ? (int)$_POST['duracion'] : 0;
+$duracion = (isset($_POST['duracion']) && is_numeric(trim($_POST['duracion']))) ? (float)$_POST['duracion'] : 0;
+$horas_p = (isset($_POST['p']) && is_numeric(trim($_POST['p']))) ? (float)$_POST['p'] : 0;
+$horas_t = (isset($_POST['t']) && is_numeric(trim($_POST['t']))) ? (float)$_POST['t'] : 0;
+if ($modalidad === 'Presencial') {
+    $horas_p = $duracion;
+    $horas_t = 0;
+} elseif ($modalidad === 'Teleformación' || $modalidad === 'Aula Virtual') {
+    $horas_p = 0;
+    $horas_t = $duracion;
+}
 $familia = $_POST['familia_profesional'] ?? '';
 $crear_moodle = isset($_POST['crear_moodle']);
 
@@ -149,10 +161,10 @@ try {
     // 3. Insertar en DB local (acciones_formativas)
     $sql = "INSERT INTO acciones_formativas (
         titulo, abreviatura, num_accion, plan_id, modalidad, sede_id,
-        duracion, familia_profesional, id_plataforma, curso_id, estado, programa_formativo, expediente, solicitante, sector
+        duracion, p, t, familia_profesional, id_plataforma, curso_id, estado, programa_formativo, expediente, solicitante, sector
     ) VALUES (
         :titulo, :abreviatura, :num_accion, :plan_id, :modalidad, :sede_id,
-        :duracion, :familia, :id_plataforma, :curso_id, 'Programable', :programa_formativo, :expediente, :solicitante, :sector
+        :duracion, :p, :t, :familia, :id_plataforma, :curso_id, 'Programable', :programa_formativo, :expediente, :solicitante, :sector
     )";
 
     $stmt = $pdo->prepare($sql);
@@ -164,6 +176,8 @@ try {
         'modalidad' => $modalidad,
         'sede_id' => $sede_id,
         'duracion' => $duracion,
+        'p' => $horas_p,
+        't' => $horas_t,
         'familia' => $familia,
         'id_plataforma' => $id_plataforma,
         'curso_id' => $curso_id,

@@ -10,53 +10,92 @@ if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_FORM
 }
 
 $cursoid = isset($_GET['cursoid']) ? (int)$_GET['cursoid'] : (isset($_GET['id']) ? (int)$_GET['id'] : 0);
-$grupo_param = isset($_GET['grupo_id']) ? $_GET['grupo_id'] : (isset($_GET['grupo']) ? $_GET['grupo'] : (isset($_GET['g']) ? $_GET['g'] : ''));
-$accion_id = isset($_GET['accion_id']) ? (int)$_GET['accion_id'] : 0;
+$grupo_id_param = isset($_GET['grupo_id']) && is_numeric($_GET['grupo_id']) ? (int)$_GET['grupo_id'] : 0;
+$grupo_num_param = isset($_GET['grupo']) ? trim((string)$_GET['grupo']) : (isset($_GET['g']) ? trim((string)$_GET['g']) : (isset($_GET['numero_grupo']) ? trim((string)$_GET['numero_grupo']) : ''));
+$accion_id = isset($_GET['accion_id']) ? (int)$_GET['accion_id'] : (isset($_GET['af_id']) ? (int)$_GET['af_id'] : 0);
 
 $grupo = null;
 $todos_grupos = [];
 $alumnos = [];
 
-// 1. Si viene grupo_id explícito por ID de tabla de grupos (ej: ?grupo_id=16)
-if (!empty($grupo_param) && is_numeric($grupo_param)) {
-    $stmtG = $pdo->prepare("
-        SELECT g.id as grupo_id, g.numero_grupo, g.fecha_inicio, g.fecha_fin, af.id as accion_id, af.titulo, af.num_accion, af.id_plataforma, c.moodle_id
-        FROM grupos g
-        JOIN acciones_formativas af ON g.accion_id = af.id
-        LEFT JOIN cursos c ON af.curso_id = c.id
-        WHERE g.id = ?
-    ");
-    $stmtG->execute([(int)$grupo_param]);
-    $grupo = $stmtG->fetch(PDO::FETCH_ASSOC);
+$baseSelectGrupo = "
+    SELECT g.id as grupo_id, g.numero_grupo, g.fecha_inicio, g.fecha_fin,
+           g.id_plataforma as grupo_id_plataforma, g.codigo_plat as grupo_codigo_plat,
+           COALESCE(g.tutor_id, af.tutor1_id) as tutor_usuario_id,
+           ut.nombre as tutor_nombre, ut.apellidos as tutor_apellidos, ut.email as tutor_email,
+           af.email_tutor_gestion,
+           af.id as accion_id, af.titulo, af.num_accion, af.id_plataforma, c.moodle_id
+    FROM grupos g
+    JOIN acciones_formativas af ON g.accion_id = af.id
+    LEFT JOIN cursos c ON af.curso_id = c.id
+    LEFT JOIN usuarios ut ON COALESCE(g.tutor_id, af.tutor1_id) = ut.id
+";
+
+// 1. Si viene grupo_id explícito (ID primario de tabla grupos, ej: ?grupo_id=16)
+if ($grupo_id_param > 0) {
+    $stmtG = $pdo->prepare($baseSelectGrupo . " WHERE g.id = ?");
+    $stmtG->execute([$grupo_id_param]);
+    $cand = $stmtG->fetch(PDO::FETCH_ASSOC);
+
+    if ($cand) {
+        $coincideContexto = true;
+        if ($accion_id > 0 && (int)$cand['accion_id'] !== $accion_id) {
+            $coincideContexto = false;
+        }
+        if ($coincideContexto && $cursoid > 0) {
+            $moodleMatches = [
+                (int)($cand['moodle_id'] ?? 0),
+                (int)($cand['id_plataforma'] ?? 0),
+                (int)($cand['grupo_id_plataforma'] ?? 0),
+                (int)($cand['grupo_codigo_plat'] ?? 0)
+            ];
+            if (!in_array($cursoid, $moodleMatches, true)) {
+                $coincideContexto = false;
+            }
+        }
+        if ($coincideContexto) {
+            $grupo = $cand;
+        } elseif ($grupo_num_param === '') {
+            // Si grupo_id no pertenecía al cursoid/accion_id pedido, tratarlo como posible número de grupo
+            $grupo_num_param = (string)$grupo_id_param;
+        }
+    }
 }
 
-// 2. Si no se encontró por g.id o viene numero_grupo (ej: ?cursoid=43&grupo=2)
-if (!$grupo && $cursoid && !empty($grupo_param)) {
-    $stmtG = $pdo->prepare("
-        SELECT g.id as grupo_id, g.numero_grupo, g.fecha_inicio, g.fecha_fin, af.id as accion_id, af.titulo, af.num_accion, af.id_plataforma, c.moodle_id
-        FROM grupos g
-        JOIN acciones_formativas af ON g.accion_id = af.id
-        LEFT JOIN cursos c ON af.curso_id = c.id
+// 2. Si viene cursoid de Moodle + número de grupo (ej: ?cursoid=43&grupo=1 o ?cursoid=43&g=1)
+if (!$grupo && $cursoid > 0 && $grupo_num_param !== '') {
+    $numLimpio = ltrim(strtoupper($grupo_num_param), 'G');
+    $stmtG = $pdo->prepare($baseSelectGrupo . "
         WHERE (c.moodle_id = ? OR af.id_plataforma = ? OR g.id_plataforma = ? OR g.codigo_plat = ?)
-          AND (g.numero_grupo = ? OR g.numero_grupo = ?)
+          AND (g.numero_grupo = ? OR g.numero_grupo = ? OR g.numero_grupo = ?)
         ORDER BY g.id DESC
+        LIMIT 1
     ");
-    $stmtG->execute([$cursoid, $cursoid, $cursoid, $cursoid, $grupo_param, 'G' . $grupo_param]);
+    $stmtG->execute([$cursoid, $cursoid, $cursoid, $cursoid, $grupo_num_param, $numLimpio, 'G' . $numLimpio]);
     $grupo = $stmtG->fetch(PDO::FETCH_ASSOC);
 }
 
-// 3. Si no hay grupo pero hay cursoid de Moodle, priorizar el grupo ACTIVO
-if (!$grupo && $cursoid) {
-    $stmtG = $pdo->prepare("
-        SELECT g.id as grupo_id, g.numero_grupo, g.fecha_inicio, g.fecha_fin, af.id as accion_id, af.titulo, af.num_accion, af.id_plataforma, c.moodle_id
-        FROM grupos g
-        JOIN acciones_formativas af ON g.accion_id = af.id
-        LEFT JOIN cursos c ON af.curso_id = c.id
+// 3. Si viene accion_id + número de grupo
+if (!$grupo && $accion_id > 0 && $grupo_num_param !== '') {
+    $numLimpio = ltrim(strtoupper($grupo_num_param), 'G');
+    $stmtG = $pdo->prepare($baseSelectGrupo . "
+        WHERE af.id = ?
+          AND (g.numero_grupo = ? OR g.numero_grupo = ? OR g.numero_grupo = ?)
+        ORDER BY g.id DESC
+        LIMIT 1
+    ");
+    $stmtG->execute([$accion_id, $grupo_num_param, $numLimpio, 'G' . $numLimpio]);
+    $grupo = $stmtG->fetch(PDO::FETCH_ASSOC);
+}
+
+// 4. Si no hay grupo pero hay cursoid de Moodle, priorizar el grupo 1 (o primero disponible) de ese curso
+if (!$grupo && $cursoid > 0) {
+    $stmtG = $pdo->prepare($baseSelectGrupo . "
         WHERE c.moodle_id = ? 
            OR af.id_plataforma = ? 
            OR g.id_plataforma = ? 
            OR g.codigo_plat = ?
-        ORDER BY (g.fecha_fin >= CURDATE()) DESC, g.id DESC
+        ORDER BY (CASE WHEN g.numero_grupo = '1' OR g.numero_grupo = 'G1' THEN 0 ELSE 1 END) ASC, CAST(g.numero_grupo AS UNSIGNED) ASC, g.id ASC
     ");
     $stmtG->execute([$cursoid, $cursoid, $cursoid, $cursoid]);
     $grupos_encontrados = $stmtG->fetchAll(PDO::FETCH_ASSOC);
@@ -65,21 +104,24 @@ if (!$grupo && $cursoid) {
     }
 }
 
-// 4. Si no hay grupo pero hay accion_id de la Intranet, priorizar el grupo ACTIVO
-if (!$grupo && $accion_id) {
-    $stmtG = $pdo->prepare("
-        SELECT g.id as grupo_id, g.numero_grupo, g.fecha_inicio, g.fecha_fin, af.id as accion_id, af.titulo, af.num_accion, af.id_plataforma, c.moodle_id
-        FROM grupos g
-        JOIN acciones_formativas af ON g.accion_id = af.id
-        LEFT JOIN cursos c ON af.curso_id = c.id
+// 5. Si no hay grupo pero hay accion_id de la Intranet, priorizar el grupo 1
+if (!$grupo && $accion_id > 0) {
+    $stmtG = $pdo->prepare($baseSelectGrupo . "
         WHERE af.id = ?
-        ORDER BY (g.fecha_fin >= CURDATE()) DESC, g.id DESC
+        ORDER BY (CASE WHEN g.numero_grupo = '1' OR g.numero_grupo = 'G1' THEN 0 ELSE 1 END) ASC, CAST(g.numero_grupo AS UNSIGNED) ASC, g.id ASC
     ");
     $stmtG->execute([$accion_id]);
     $grupos_encontrados = $stmtG->fetchAll(PDO::FETCH_ASSOC);
     if (!empty($grupos_encontrados)) {
         $grupo = $grupos_encontrados[0];
     }
+}
+
+// 6. Último recurso: si solo vino ?grupo=N o ?g=N sin cursoid ni accion_id
+if (!$grupo && $cursoid === 0 && $accion_id === 0 && $grupo_num_param !== '' && is_numeric($grupo_num_param)) {
+    $stmtG = $pdo->prepare($baseSelectGrupo . " WHERE g.id = ?");
+    $stmtG->execute([(int)$grupo_num_param]);
+    $grupo = $stmtG->fetch(PDO::FETCH_ASSOC);
 }
 
 if (!$grupo) {
@@ -404,6 +446,24 @@ if (!$grupo) {
                     <div class="section-header-premium">
                         <h2>Listado de Alumnos (Grupo <?= htmlspecialchars($grupo['numero_grupo']) ?>)</h2>
                         <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                            <?php
+                            $tutorNombreDisplay = trim(($grupo['tutor_nombre'] ?? '') . ' ' . ($grupo['tutor_apellidos'] ?? ''));
+                            $tutorLabelBtn = $tutorNombreDisplay !== '' ? "Registros Tutor PDF ({$tutorNombreDisplay})" : "Registros Tutor PDF";
+                            ?>
+                            <a href="pdf_logs_moodle.php?grupo_id=<?= $grupo['grupo_id'] ?>&tutor=1<?= !empty($grupo['tutor_usuario_id']) ? '&tutor_id=' . (int)$grupo['tutor_usuario_id'] : '' ?>" 
+                               target="_blank"
+                               class="btn-action-premium pdf" 
+                               style="background: linear-gradient(135deg, #6366f1 0%, #4338ca 100%); border-color: #3730a3; padding: 8px 14px; font-size: 0.8rem; font-weight: 700; border-radius: 8px; text-decoration: none; color: white;" 
+                               title="Descargar registros de actividad de Moodle del tutor asignado<?= $tutorNombreDisplay ? ' (' . htmlspecialchars($tutorNombreDisplay) . ')' : '' ?>">
+                                <?= htmlspecialchars($tutorLabelBtn) ?>
+                            </a>
+                            <a href="pdf_informe_seguimiento.php?af_id=<?= $grupo['accion_id'] ?>&grupo_id=<?= $grupo['grupo_id'] ?>" 
+                               target="_blank"
+                               class="btn-action-premium pdf" 
+                               style="background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); border-color: #020617; padding: 8px 14px; font-size: 0.8rem; font-weight: 700; border-radius: 8px; text-decoration: none; color: white;" 
+                               title="Descargar Informe de Seguimiento en PDF de este grupo">
+                                Informe Grupo (PDF)
+                            </a>
                             <a href="exportar_encuestas_xml.php?grupo_id=<?= $grupo['grupo_id'] ?>" 
                                class="btn-action-premium pdf" 
                                style="background: linear-gradient(135deg, #10b981 0%, #059669 100%); border-color: #047857; padding: 8px 14px; font-size: 0.8rem; font-weight: 700; border-radius: 8px; text-decoration: none; color: white;" 
@@ -456,6 +516,13 @@ if (!$grupo) {
                                                    class="btn-action-premium pdf">
                                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/></svg>
                                                    Generar Informe
+                                                </a>
+                                                <a href="pdf_logs_moodle.php?grupo_id=<?= $grupo['grupo_id'] ?>&alumno_id=<?= $al['id'] ?>" 
+                                                   target="_blank" 
+                                                   class="btn-action-premium pdf"
+                                                   style="background: #0284c7; border-color: #0369a1; margin-left: 6px;"
+                                                   title="Descargar registros de actividad de Moodle (Informes - Registros)">
+                                                   Registros PDF
                                                 </a>
                                             </td>
                                         </tr>

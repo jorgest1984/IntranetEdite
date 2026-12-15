@@ -1,8 +1,10 @@
 <?php
 // ficha_grupo_edicion.php
 require_once 'includes/auth.php';
+require_once 'includes/MixtaHelper.php';
+MixtaHelper::ensureSchema($pdo);
 
-if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_FORMADOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_FORMADOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS, ROLE_ADMINISTRATIVO])) {
     die("No tiene permisos suficientes.");
 }
 
@@ -50,6 +52,8 @@ function check_and_add_columns_edit($pdo) {
         'sesion_50' => "VARCHAR(100) NULL",
         'comunicado' => "TINYINT(1) DEFAULT 0",
         'fecha_comunicacion' => "DATE NULL",
+        'comunicado_participantes' => "TINYINT(1) DEFAULT 0",
+        'fecha_comunicacion_participantes' => "DATE NULL",
         'horas_tutorias_programadas' => "DECIMAL(10,2) DEFAULT 0.00",
         'horas_af' => "INT DEFAULT 0",
         'provincia' => "VARCHAR(100) NULL",
@@ -159,13 +163,72 @@ try {
     $stmtConv = $pdo->query("SELECT id, nombre FROM convocatorias ORDER BY nombre ASC");
     if ($stmtConv) $convocatorias = $stmtConv->fetchAll(PDO::FETCH_ASSOC);
 
-    // Planes
-    $stmtPlanes = $pdo->query("SELECT id, nombre FROM planes ORDER BY nombre ASC");
+    // Planes (con convocatoria y código para autocompletado)
+    $stmtPlanes = $pdo->query("
+        SELECT p.id, p.nombre, p.codigo, p.convocatoria_id, co.codigo_expediente as conv_codigo_expediente
+        FROM planes p
+        LEFT JOIN convocatorias co ON p.convocatoria_id = co.id
+        ORDER BY p.nombre ASC
+    ");
     if ($stmtPlanes) $planes = $stmtPlanes->fetchAll(PDO::FETCH_ASSOC);
 
-    // Cursos
-    $stmtCursos = $pdo->query("SELECT id, CONCAT(nombre_corto, ' - ', nombre_largo) as nombre FROM cursos ORDER BY nombre_largo ASC");
+    // Cursos (fallback para grupos históricos sin acción formativa)
+    $stmtCursos = $pdo->query("SELECT id, moodle_id, CONCAT(nombre_corto, ' - ', nombre_largo) as nombre FROM cursos ORDER BY nombre_largo ASC");
     if ($stmtCursos) $cursos = $stmtCursos->fetchAll(PDO::FETCH_ASSOC);
+
+    // Todas las Acciones Formativas con datos generales para filtrado por Plan y autocompletado
+    $acciones_catalogo = [];
+    $stmtTodasAf = $pdo->query("
+        SELECT af.*,
+               c.nombre_largo as curso_titulo,
+               c.nombre_corto as curso_codigo,
+               c.moodle_id as curso_moodle_id,
+               p.nombre as plan_nombre,
+               p.codigo as plan_codigo,
+               p.convocatoria_id as plan_convocatoria_id,
+               co.codigo_expediente as conv_codigo_expediente
+        FROM acciones_formativas af
+        LEFT JOIN cursos c ON af.curso_id = c.id
+        LEFT JOIN planes p ON af.plan_id = p.id
+        LEFT JOIN convocatorias co ON p.convocatoria_id = co.id
+        ORDER BY CAST(af.num_accion AS UNSIGNED) ASC, af.num_accion ASC, COALESCE(NULLIF(TRIM(af.titulo), ''), c.nombre_largo) ASC
+    ");
+    if ($stmtTodasAf) {
+        foreach ($stmtTodasAf->fetchAll(PDO::FETCH_ASSOC) as $afRow) {
+            $afTitulo = trim((string)($afRow['titulo'] ?? ''));
+            if ($afTitulo === '') $afTitulo = trim((string)($afRow['curso_titulo'] ?? ''));
+            $afAbrev = trim((string)($afRow['abreviatura'] ?? ''));
+            if ($afAbrev === '') $afAbrev = trim((string)($afRow['curso_codigo'] ?? ''));
+
+            $afExp = '';
+            if (!empty($afRow['expediente'])) $afExp = $afRow['expediente'];
+            elseif (!empty($afRow['codigo_expediente'])) $afExp = $afRow['codigo_expediente'];
+            elseif (!empty($afRow['conv_codigo_expediente'])) $afExp = $afRow['conv_codigo_expediente'];
+            elseif (!empty($afRow['plan_codigo'])) $afExp = $afRow['plan_codigo'];
+
+            $afCodPlat = '';
+            if (!empty($afRow['id_plataforma'])) $afCodPlat = (string)$afRow['id_plataforma'];
+            elseif (!empty($afRow['codigo_plataforma'])) $afCodPlat = (string)$afRow['codigo_plataforma'];
+            elseif (!empty($afRow['curso_moodle_id'])) $afCodPlat = (string)$afRow['curso_moodle_id'];
+
+            $afMod = trim((string)($afRow['modalidad'] ?? ''));
+            if (strcasecmp($afMod, 'Teleformacion') === 0) $afMod = 'Teleformación';
+
+            $acciones_catalogo[] = [
+                'id' => (int)$afRow['id'],
+                'plan_id' => !empty($afRow['plan_id']) ? (int)$afRow['plan_id'] : 0,
+                'convocatoria_id' => !empty($afRow['plan_convocatoria_id']) ? (int)$afRow['plan_convocatoria_id'] : 0,
+                'curso_id' => !empty($afRow['curso_id']) ? (int)$afRow['curso_id'] : 0,
+                'num_accion' => $afRow['num_accion'] !== null && $afRow['num_accion'] !== '' ? (string)$afRow['num_accion'] : '',
+                'abreviatura' => $afAbrev,
+                'titulo' => $afTitulo,
+                'duracion' => !empty($afRow['duracion']) ? (int)$afRow['duracion'] : 0,
+                'modalidad' => $afMod,
+                'expediente' => $afExp,
+                'codigo_plat' => $afCodPlat,
+            ];
+        }
+    }
 
     if ($id) {
         $stmt = $pdo->prepare("SELECT * FROM grupos WHERE id = ?");
@@ -179,7 +242,7 @@ try {
     if ($accion_id) {
         $stmt = $pdo->prepare("
             SELECT af.*, 
-                   c.nombre_largo as curso_titulo, c.nombre_corto as curso_codigo,
+                   c.nombre_largo as curso_titulo, c.nombre_corto as curso_codigo, c.moodle_id as curso_moodle_id,
                    p.nombre as plan_nombre, p.codigo as plan_codigo, p.convocatoria_id,
                    co.nombre as convocatoria_nombre, co.codigo_expediente as conv_codigo_expediente
             FROM acciones_formativas af
@@ -191,6 +254,10 @@ try {
         $stmt->execute([$accion_id]);
         $accion = $stmt->fetch() ?: [];
     }
+
+    // Valores efectivos iniciales (grupo existente o heredados de la Acción Formativa)
+    $selected_plan_id = !empty($grupo['plan_id']) ? (int)$grupo['plan_id'] : (!empty($accion['plan_id']) ? (int)$accion['plan_id'] : 0);
+    $selected_curso_id = !empty($grupo['curso_id']) ? (int)$grupo['curso_id'] : (!empty($accion['curso_id']) ? (int)$accion['curso_id'] : 0);
 
     $expediente_af = '';
     if (!empty($accion)) {
@@ -204,6 +271,46 @@ try {
             $expediente_af = $accion['plan_codigo'];
         }
     }
+
+    $codigo_plat_af = '';
+    if (!empty($accion)) {
+        if (!empty($accion['id_plataforma'])) {
+            $codigo_plat_af = (string)$accion['id_plataforma'];
+        } elseif (!empty($accion['codigo_plataforma'])) {
+            $codigo_plat_af = (string)$accion['codigo_plataforma'];
+        } elseif (!empty($accion['curso_moodle_id'])) {
+            $codigo_plat_af = (string)$accion['curso_moodle_id'];
+        }
+    }
+
+    $modalidad_actual = !empty($grupo['modalidad']) ? $grupo['modalidad'] : (!empty($accion['modalidad']) ? $accion['modalidad'] : 'Teleformación');
+    if (strcasecmp($modalidad_actual, 'Teleformacion') === 0) {
+        $modalidad_actual = 'Teleformación';
+    }
+
+    $num_ac_val = (isset($grupo['num_ac']) && $grupo['num_ac'] !== '' && $grupo['num_ac'] !== null)
+        ? $grupo['num_ac']
+        : ((!empty($accion['num_accion'])) ? $accion['num_accion'] : '1');
+
+    // Resumen de sesiones ya programadas en calendario_sesiones + festivos para previsión en vivo
+    $cal_resumen = ['sesiones' => 0, 'dias' => 0, 'minutos' => 0];
+    $festivos_cal = [];
+    try {
+        if ($id) {
+            $stCalRes = $pdo->prepare("SELECT COUNT(*) as sesiones, COUNT(DISTINCT fecha) as dias, COALESCE(SUM(duracion_minutos), 0) as minutos FROM calendario_sesiones WHERE grupo_id = ?");
+            $stCalRes->execute([$id]);
+            $rowCal = $stCalRes->fetch(PDO::FETCH_ASSOC);
+            if ($rowCal) {
+                $cal_resumen = [
+                    'sesiones' => (int)$rowCal['sesiones'],
+                    'dias' => (int)$rowCal['dias'],
+                    'minutos' => (int)$rowCal['minutos'],
+                ];
+            }
+        }
+        $stFestCal = $pdo->query("SELECT fecha FROM calendario_dias WHERE es_nacional = 1 OR es_vacacion = 1");
+        if ($stFestCal) $festivos_cal = $stFestCal->fetchAll(PDO::FETCH_COLUMN);
+    } catch (Throwable $eCal) {}
 
 } catch (Throwable $e) {
     // Silently fail
@@ -541,6 +648,14 @@ $ccaa = [
                 <a href="informe_evaluaciones_grupo.php?grupo_id=<?= $id ?>" class="banner-btn">Generar PDF evaluaciones grupo</a>
                 <a href="informe_conexion_grupo.php?grupo_id=<?= $id ?>" class="banner-btn">Informe de conexión</a>
                 <a href="pdf_calendario_grupo.php?grupo_id=<?= $id ?>" class="banner-btn" target="_blank">Calendario</a>
+                <?php if ($id): ?>
+                <a href="programar_calendario.php?grupo_id=<?= $id ?>" class="banner-btn">📅 Programar Calendario</a>
+                <?php endif; ?>
+                <?php if ($id): ?>
+                <a href="moodle_informes.php?grupo_id=<?= $id ?>" class="banner-btn" style="background: rgba(99, 102, 241, 0.28); border-color: rgba(255,255,255,0.45); font-weight: 700;">📋 Logs / Informes Moodle</a>
+                <a href="pdf_logs_moodle.php?grupo_id=<?= $id ?>&tutor=1" class="banner-btn" target="_blank" style="background: rgba(16, 185, 129, 0.28); border-color: rgba(255,255,255,0.45); font-weight: 700;">👨‍🏫 Logs Tutor (PDF)</a>
+                <a href="pdf_acceso_inspector_fundae.php?grupo_id=<?= $id ?>&download=1" class="banner-btn" style="background: rgba(14, 165, 233, 0.28); border-color: rgba(255,255,255,0.45); font-weight: 700;">📄 Claves Inspector FUNDAE (PDF)</a>
+                <?php endif; ?>
                 <a href="datos_certificacion_grupo.php?grupo_id=<?= $id ?>" class="banner-btn">Datos certificación</a>
                 <a href="#" class="banner-btn">S20</a>
                 <a href="#" class="banner-btn">Registro de diplomas</a>
@@ -556,6 +671,22 @@ $ccaa = [
                 <h1>Ficha de Grupo</h1>
             </div>
 
+            <?php if (isset($_GET['saved']) && $id): ?>
+                <div style="background: #ecfdf5; border: 1px solid #6ee7b7; border-left: 5px solid #10b981; border-radius: 10px; padding: 14px 18px; margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; box-shadow: 0 2px 8px rgba(16, 185, 129, 0.1);">
+                    <div style="display: flex; align-items: center; gap: 10px; color: #065f46; font-size: 0.92rem; font-weight: 600;">
+                        <span style="font-size: 1.25rem;">✅</span>
+                        <div>
+                            <div>Grupo guardado correctamente (ID #<?= (int)$id ?>).</div>
+                            <div style="font-size: 0.8rem; font-weight: 400; color: #047857;">Puedes comprobar todos los datos guardados, seguir editando o acceder directamente a los alumnos.</div>
+                        </div>
+                    </div>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <a href="relacion_alumnos.php?grupo_id=<?= (int)$id ?>" style="background: #10b981; color: #ffffff; padding: 7px 14px; border-radius: 7px; font-size: 0.82rem; font-weight: 700; text-decoration: none;">👥 Ir a Alumnos del Grupo</a>
+                        <a href="pdf_acceso_inspector_fundae.php?grupo_id=<?= (int)$id ?>&download=1" style="background: #0284c7; color: #ffffff; padding: 7px 14px; border-radius: 7px; font-size: 0.82rem; font-weight: 700; text-decoration: none;">📄 Claves Inspector FUNDAE</a>
+                    </div>
+                </div>
+            <?php endif; ?>
+
             <!-- Tabs Navigation -->
             <?php if ($id): ?>
                 <div class="tabs-container">
@@ -567,9 +698,9 @@ $ccaa = [
             <div class="action-info-box">
                 <div class="action-info-title">Acción Formativa vinculada</div>
                 <div class="action-info-content">
-                    <?= htmlspecialchars($accion['titulo'] ?? '---') ?> 
-                    <span style="color:#64748b; font-weight:400; font-size:0.9rem;">
-                        (Acción Nº <?= htmlspecialchars($accion['num_accion'] ?? '0') ?>)
+                    <span id="af_banner_titulo"><?= htmlspecialchars($accion['titulo'] ?? ($accion['curso_titulo'] ?? '---')) ?></span>
+                    <span id="af_banner_meta" style="color:#64748b; font-weight:500; font-size:0.88rem; margin-left: 6px;">
+                        (Acción Nº <?= htmlspecialchars($accion['num_accion'] ?? '0') ?><?php if (!empty($accion['duracion'])): ?> · <?= (int)$accion['duracion'] ?> horas<?php endif; ?><?php if (!empty($modalidad_actual)): ?> · <?= htmlspecialchars($modalidad_actual) ?><?php endif; ?>)
                     </span>
                 </div>
             </div>
@@ -578,7 +709,8 @@ $ccaa = [
                 <?php if ($id): ?>
                     <input type="hidden" name="id" value="<?= $id ?>">
                 <?php endif; ?>
-                <input type="hidden" name="accion_id" value="<?= $accion_id ?>">
+                <input type="hidden" name="accion_id" id="hidden_accion_id" value="<?= (int)$accion_id ?>">
+                <input type="hidden" name="curso_id" id="hidden_curso_id" value="<?= (int)$selected_curso_id ?>">
 
                 <!-- SECTION 1: IDENTIFICACIÓN Y PLANIFICACIÓN -->
                 <div class="form-section-title">Identificación y Planificación del Grupo</div>
@@ -589,7 +721,7 @@ $ccaa = [
                     </div>
                     <div class="form-group">
                         <label>Convocatoria:</label>
-                        <select name="convocatoria_id" class="form-control">
+                        <select name="convocatoria_id" id="grupo_convocatoria_select" class="form-control">
                             <option value="">Todas</option>
                             <?php foreach ($convocatorias as $c): ?>
                                 <option value="<?= $c['id'] ?>" <?= (($grupo['convocatoria_id'] ?? '') == $c['id'] || (empty($grupo['convocatoria_id']) && ($accion['convocatoria_id'] ?? '') == $c['id'])) ? 'selected' : '' ?>><?= htmlspecialchars($c['nombre']) ?></option>
@@ -598,17 +730,17 @@ $ccaa = [
                     </div>
                     <div class="form-group col-span-2">
                         <label>Plan Formativo:</label>
-                        <select name="plan_id" class="form-control">
+                        <select name="plan_id" id="grupo_plan_select" class="form-control">
                             <option value="">Seleccione plan...</option>
                             <?php foreach ($planes as $p): ?>
-                                <option value="<?= $p['id'] ?>" <?= (($grupo['plan_id'] ?? '') == $p['id'] || (empty($grupo['plan_id']) && ($accion['plan_id'] ?? '') == $p['id'])) ? 'selected' : '' ?>><?= htmlspecialchars($p['nombre']) ?></option>
+                                <option value="<?= $p['id'] ?>" <?= ($selected_plan_id == $p['id']) ? 'selected' : '' ?>><?= htmlspecialchars($p['nombre']) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
 
                     <div class="form-group">
                         <label>Expediente:</label>
-                        <input type="text" name="expediente" class="form-control" value="<?= htmlspecialchars(!empty($grupo['expediente']) ? $grupo['expediente'] : $expediente_af) ?>" placeholder="Ej: EXP-2024">
+                        <input type="text" name="expediente" id="grupo_expediente_input" class="form-control" value="<?= htmlspecialchars(!empty($grupo['expediente']) ? $grupo['expediente'] : $expediente_af) ?>" placeholder="Ej: EXP-2024">
                     </div>
                     <div class="form-group">
                         <label>Consultora:</label>
@@ -623,7 +755,7 @@ $ccaa = [
                         <label>Modalidad:</label>
                         <select name="modalidad" id="grupo_modalidad_select" class="form-control">
                             <?php foreach ($modalidades as $m): ?>
-                                <option value="<?= $m ?>" <?= (($grupo['modalidad'] ?? $accion['modalidad'] ?? 'Teleformación') == $m) ? 'selected' : '' ?>><?= $m ?></option>
+                                <option value="<?= $m ?>" <?= ($modalidad_actual == $m) ? 'selected' : '' ?>><?= $m ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -638,15 +770,40 @@ $ccaa = [
                     </div>
                     <div class="form-group">
                         <label>Código Plat.:</label>
-                        <input type="text" name="codigo_plat" class="form-control" value="<?= htmlspecialchars($grupo['codigo_plat'] ?? '') ?>" placeholder="Ej: 1218">
+                        <input type="text" name="codigo_plat" id="grupo_codigo_plat_input" class="form-control" value="<?= htmlspecialchars(!empty($grupo['codigo_plat']) ? $grupo['codigo_plat'] : $codigo_plat_af) ?>" placeholder="Ej: 1218">
                     </div>
 
                     <div class="form-group col-span-3">
-                        <label>Curso:</label>
-                        <select name="curso_id" class="form-control">
-                            <option value="">Seleccione curso...</option>
-                            <?php foreach ($cursos as $cur): ?>
-                                <option value="<?= $cur['id'] ?>" <?= ($grupo['curso_id'] ?? '') == $cur['id'] ? 'selected' : '' ?>><?= htmlspecialchars($cur['nombre']) ?></option>
+                        <label>Acción Formativa / Curso <span id="af_plan_count_badge" style="font-weight: 500; color: #0369a1; font-size: 0.78rem;"></span>:</label>
+                        <select id="grupo_accion_select" class="form-control">
+                            <option value="">Seleccione acción formativa...</option>
+                            <?php
+                            $acciones_plan_inicial = [];
+                            foreach ($acciones_catalogo as $afItem) {
+                                if ($selected_plan_id > 0) {
+                                    if ($afItem['plan_id'] === $selected_plan_id) {
+                                        $acciones_plan_inicial[] = $afItem;
+                                    }
+                                } else {
+                                    $acciones_plan_inicial[] = $afItem;
+                                }
+                            }
+                            $matched_af = false;
+                            foreach ($acciones_plan_inicial as $afItem):
+                                $isSelectedAf = ($accion_id && $afItem['id'] === (int)$accion_id)
+                                    || (!$accion_id && $selected_curso_id && $afItem['curso_id'] === $selected_curso_id);
+                                if ($isSelectedAf) $matched_af = true;
+                                $labelParts = [];
+                                if ($afItem['num_accion'] !== '') $labelParts[] = 'Nº ' . $afItem['num_accion'];
+                                if ($afItem['abreviatura'] !== '' && stripos($afItem['titulo'], $afItem['abreviatura']) === false) {
+                                    $labelParts[] = $afItem['abreviatura'] . ' - ' . $afItem['titulo'];
+                                } else {
+                                    $labelParts[] = $afItem['titulo'] ?: $afItem['abreviatura'];
+                                }
+                                $labelText = implode(' · ', $labelParts);
+                                if ($afItem['duracion'] > 0) $labelText .= ' (' . $afItem['duracion'] . 'h)';
+                            ?>
+                                <option value="<?= $afItem['id'] ?>" <?= $isSelectedAf ? 'selected' : '' ?>><?= htmlspecialchars($labelText) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -693,7 +850,7 @@ $ccaa = [
                 <div class="form-grid">
                     <div class="form-group">
                         <label>Nº ac.:</label>
-                        <input type="number" name="num_ac" class="form-control" value="<?= htmlspecialchars($grupo['num_ac'] ?? '1') ?>">
+                        <input type="number" name="num_ac" id="grupo_num_ac_input" class="form-control" value="<?= htmlspecialchars((string)$num_ac_val) ?>">
                     </div>
                     <div class="form-group">
                         <label>Nº Grupo:</label>
@@ -768,6 +925,30 @@ $ccaa = [
                     </div>
                 </div>
 
+                <!-- SECTION 4B: CREDENCIALES DE INSPECTOR (FUNDAE / SEPE) -->
+                <div class="form-section-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                    <span>Credenciales de Inspector (FUNDAE / SEPE)</span>
+                    <?php if ($id): ?>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <a href="pdf_acceso_inspector_fundae.php?grupo_id=<?= $id ?>" target="_blank" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 5px 12px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; text-decoration: none;">👁️ Ver Documento FUNDAE</a>
+                        <a href="pdf_acceso_inspector_fundae.php?grupo_id=<?= $id ?>&download=1" style="background: #006ce4; color: #ffffff; border: none; padding: 5px 12px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; text-decoration: none;">⬇️ Descargar PDF FUNDAE</a>
+                    </div>
+                    <?php endif; ?>
+                </div>
+                <div class="form-grid">
+                    <div class="form-group col-span-2">
+                        <label>Usuario Inspector (Gestor):</label>
+                        <input type="text" name="usuario_gestor" id="usuario_gestor_input" class="form-control" value="<?= htmlspecialchars($grupo['usuario_gestor'] ?? '') ?>" placeholder="Se genera automáticamente al guardar si está vacío">
+                    </div>
+                    <div class="form-group col-span-2">
+                        <label>Contraseña Inspector (Gestor):</label>
+                        <input type="text" name="contrasena_gestor" id="contrasena_gestor_input" class="form-control" value="<?= htmlspecialchars($grupo['contrasena_gestor'] ?? '') ?>" placeholder="Se genera automáticamente al guardar si está vacía">
+                    </div>
+                </div>
+                <p style="margin: 6px 0 18px; font-size: 0.78rem; color: #64748b;">
+                    💡 Al crear o guardar el grupo, si estos campos están vacíos se generan automáticamente un usuario y contraseña seguros para el inspector y se dan de alta en Moodle.
+                </p>
+
                 <!-- SECTION 5: EQUIPO DOCENTE Y TÉCNICO -->
                 <div class="form-section-title">Equipo Docente y Técnico</div>
                 <div class="form-grid">
@@ -789,6 +970,144 @@ $ccaa = [
                         </div>
                     </div>
                 </div>
+
+                <?php if ($id):
+                    $tutorConnInfo = [
+                        'nombre' => '',
+                        'connected' => false,
+                        'moodle_ok' => false,
+                        'found_in_moodle' => false,
+                        'first_access' => null,
+                        'last_access' => null,
+                        'sessions_count' => 0,
+                        'total_seconds' => 0,
+                        'course_moodle_id' => 0,
+                        'moodle_uid' => 0,
+                    ];
+                    try {
+                        $stTInfo = $pdo->prepare("
+                            SELECT COALESCE(NULLIF(g.id_plataforma, 0), NULLIF(g.codigo_plat, 0), NULLIF(af.id_plataforma, 0), NULLIF(c.moodle_id, 0), 0) as cmid,
+                                   u1.nombre as g_nom, u1.apellidos as g_ape, u1.email as g_email, u1.username as g_user,
+                                   u2.nombre as af_nom, u2.apellidos as af_ape, u2.email as af_email, u2.username as af_user,
+                                   af.email_tutor_gestion
+                            FROM grupos g
+                            JOIN acciones_formativas af ON g.accion_id = af.id
+                            LEFT JOIN cursos c ON af.curso_id = c.id
+                            LEFT JOIN usuarios u1 ON g.tutor_id = u1.id
+                            LEFT JOIN usuarios u2 ON af.tutor1_id = u2.id
+                            WHERE g.id = ? LIMIT 1
+                        ");
+                        $stTInfo->execute([$id]);
+                        $ti = $stTInfo->fetch(PDO::FETCH_ASSOC);
+                        if ($ti) {
+                            $tutorConnInfo['course_moodle_id'] = (int)$ti['cmid'];
+                            $tNom = trim(($ti['g_nom'] ?? '') . ' ' . ($ti['g_ape'] ?? ''));
+                            if ($tNom === '') $tNom = trim(($ti['af_nom'] ?? '') . ' ' . ($ti['af_ape'] ?? ''));
+                            $tutorConnInfo['nombre'] = $tNom;
+
+                            $tEmails = array_values(array_filter(array_unique([trim((string)($ti['g_email'] ?? '')), trim((string)($ti['af_email'] ?? '')), trim((string)($ti['email_tutor_gestion'] ?? ''))])));
+                            $tUsers = array_values(array_filter(array_unique([trim((string)($ti['g_user'] ?? '')), trim((string)($ti['af_user'] ?? ''))])));
+
+                            if ($tutorConnInfo['course_moodle_id'] > 0 && (!empty($tEmails) || !empty($tUsers) || $tNom !== '')) {
+                                require_once 'includes/moodle_db.php';
+                                $mdbT = new MoodleDB();
+                                if ($mdbT->isConnected()) {
+                                    $tutorConnInfo['moodle_ok'] = true;
+                                    $mpdoT = $mdbT->getPDO();
+                                    $prefT = $mdbT->getTablePrefix();
+                                    $mUidT = 0;
+                                    foreach ($tEmails as $em) {
+                                        $stM = $mpdoT->prepare("SELECT id FROM {$prefT}user WHERE LOWER(email) = LOWER(?) AND deleted = 0 ORDER BY id ASC LIMIT 1");
+                                        $stM->execute([$em]);
+                                        if ($fid = (int)$stM->fetchColumn()) { $mUidT = $fid; break; }
+                                    }
+                                    if (!$mUidT) {
+                                        foreach ($tUsers as $un) {
+                                            $stM = $mpdoT->prepare("SELECT id FROM {$prefT}user WHERE LOWER(username) = LOWER(?) AND deleted = 0 ORDER BY id ASC LIMIT 1");
+                                            $stM->execute([$un]);
+                                            if ($fid = (int)$stM->fetchColumn()) { $mUidT = $fid; break; }
+                                        }
+                                    }
+                                    if (!$mUidT && $tNom !== '') {
+                                        $parts = preg_split('/\s+/', $tNom);
+                                        $likeN = count($parts) >= 2 ? ('%' . $parts[0] . '%' . $parts[1] . '%') : ('%' . $tNom . '%');
+                                        $stM = $mpdoT->prepare("SELECT id FROM {$prefT}user WHERE deleted = 0 AND LOWER(CONCAT(firstname, ' ', lastname)) LIKE LOWER(?) ORDER BY id ASC LIMIT 1");
+                                        $stM->execute([$likeN]);
+                                        $mUidT = (int)$stM->fetchColumn();
+                                    }
+                                    if ($mUidT > 0) {
+                                        $tutorConnInfo['found_in_moodle'] = true;
+                                        $tutorConnInfo['moodle_uid'] = $mUidT;
+                                        $tEvData = $mdbT->fetchCourseEventsAndScormTime($tutorConnInfo['course_moodle_id'], [$mUidT]);
+                                        $evtsT = $tEvData['events'][$mUidT] ?? [];
+                                        if (!empty($evtsT)) {
+                                            $calcT = MoodleDB::calculateSessionsFromEvents($evtsT, 0, 0);
+                                            $tutorConnInfo['connected'] = true;
+                                            $tutorConnInfo['first_access'] = min($evtsT);
+                                            $tutorConnInfo['last_access'] = max($evtsT);
+                                            $tutorConnInfo['sessions_count'] = count($calcT['sessions']);
+                                            $tutorConnInfo['total_seconds'] = (int)$calcT['total_seconds'];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Throwable $eTutorConn) {}
+                    $tHours = floor($tutorConnInfo['total_seconds'] / 3600);
+                    $tMins = floor(($tutorConnInfo['total_seconds'] % 3600) / 60);
+                ?>
+                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid <?= $tutorConnInfo['connected'] ? '#10b981' : '#f59e0b' ?>; border-radius: 10px; padding: 14px 16px; margin: 12px 0 20px 0;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;">
+                        <div style="font-weight: 800; color: #0f172a; font-size: 0.9rem;">
+                            👨‍🏫 Conexión del Tutor en el Aula Virtual (Moodle)
+                            <?php if ($tutorConnInfo['nombre'] !== ''): ?>
+                                <span style="color: #1d4ed8; font-weight: 700;">— <?= htmlspecialchars($tutorConnInfo['nombre']) ?></span>
+                            <?php endif; ?>
+                        </div>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            <a href="pdf_logs_moodle.php?grupo_id=<?= (int)$id ?>&tutor=1" target="_blank" style="padding: 6px 12px; border-radius: 7px; background: #4f46e5; color: #fff; font-size: 0.78rem; font-weight: 700; text-decoration: none;">
+                                📄 Logs Tutor (PDF)
+                            </a>
+                            <a href="informe_conexion_grupo.php?grupo_id=<?= (int)$id ?>" style="padding: 6px 12px; border-radius: 7px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; font-size: 0.78rem; font-weight: 700; text-decoration: none;">
+                                📊 Informe de Conexión
+                            </a>
+                            <a href="moodle_informes.php?grupo_id=<?= (int)$id ?>" style="padding: 6px 12px; border-radius: 7px; background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; font-size: 0.78rem; font-weight: 700; text-decoration: none;">
+                                📋 Informes Moodle
+                            </a>
+                        </div>
+                    </div>
+                    <?php if ($tutorConnInfo['connected']): ?>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; font-size: 0.82rem;">
+                            <div style="background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px;">
+                                <div style="font-size: 0.7rem; text-transform: uppercase; color: #64748b; font-weight: 700;">Estado</div>
+                                <div style="color: #059669; font-weight: 800;">● Conectado</div>
+                            </div>
+                            <div style="background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px;">
+                                <div style="font-size: 0.7rem; text-transform: uppercase; color: #64748b; font-weight: 700;">Primer Acceso</div>
+                                <div style="color: #0f172a; font-weight: 700;"><?= date('d/m/Y H:i', $tutorConnInfo['first_access']) ?></div>
+                            </div>
+                            <div style="background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px;">
+                                <div style="font-size: 0.7rem; text-transform: uppercase; color: #64748b; font-weight: 700;">Último Acceso</div>
+                                <div style="color: #0f172a; font-weight: 700;"><?= date('d/m/Y H:i', $tutorConnInfo['last_access']) ?></div>
+                            </div>
+                            <div style="background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px;">
+                                <div style="font-size: 0.7rem; text-transform: uppercase; color: #64748b; font-weight: 700;">Sesiones / Tiempo</div>
+                                <div style="color: #1d4ed8; font-weight: 800;"><?= $tutorConnInfo['sessions_count'] ?> ses. · <?= $tHours ?>h <?= $tMins ?>m</div>
+                            </div>
+                        </div>
+                    <?php elseif ($tutorConnInfo['nombre'] === ''): ?>
+                        <div style="font-size: 0.82rem; color: #64748b;">Asigna un tutor principal arriba y guarda el grupo para ver su conexión en Moodle.</div>
+                    <?php elseif ($tutorConnInfo['course_moodle_id'] <= 0): ?>
+                        <div style="font-size: 0.82rem; color: #b45309;">Este grupo/acción formativa no tiene curso de Moodle vinculado todavía.</div>
+                    <?php elseif (!$tutorConnInfo['moodle_ok']): ?>
+                        <div style="font-size: 0.82rem; color: #b45309;">No se pudo conectar con la base de datos de Moodle en este momento.</div>
+                    <?php elseif (!$tutorConnInfo['found_in_moodle']): ?>
+                        <div style="font-size: 0.82rem; color: #b45309;">No se encontró al tutor en Moodle por su email/nombre. Comprueba que coincida con su usuario del Aula Virtual.</div>
+                    <?php else: ?>
+                        <div style="font-size: 0.82rem; color: #b45309; font-weight: 600;">○ Sin accesos registrados todavía en este curso de Moodle.</div>
+                    <?php endif; ?>
+                </div>
+                <?php endif; ?>
 
                 <!-- SECTION 6: MODULACIÓN Y HORARIOS -->
                 <div class="form-section-title">Modulación y Horarios de Impartición</div>
@@ -837,7 +1156,7 @@ $ccaa = [
                                 <input type="text" name="horario_distancia_hasta_2" class="form-control" value="<?= htmlspecialchars($grupo['horario_distancia_hasta_2'] ?? '') ?>" placeholder="00:00">
                             </div>
                             <div class="inline-inputs">
-                                <span style="width: 140px; font-weight: 600; color: #475569;">Horario Telefónico:</span>
+                                <span style="width: 140px; font-weight: 600; color: #0f766e;">Horario Teleformación:</span>
                                 <span>desde</span>
                                 <input type="text" name="horario_telef_desde" class="form-control" value="<?= htmlspecialchars($grupo['horario_telef_desde'] ?? '') ?>" placeholder="00:00">
                                 <span>hasta</span>
@@ -883,27 +1202,211 @@ $ccaa = [
                     </div>
                 </div>
 
+                <!-- SECTION 6B: PROGRAMACIÓN DE CALENDARIO DEL GRUPO -->
+                <?php
+                    $cal_prog_h = floor(($cal_resumen['minutos'] ?? 0) / 60);
+                    $cal_prog_m = ($cal_resumen['minutos'] ?? 0) % 60;
+                    $cal_h_def = '09';
+                    $cal_m_def = '00';
+                    if (!empty($grupo['horario_desde']) && strpos($grupo['horario_desde'], ':') !== false) {
+                        [$tmpH, $tmpM] = explode(':', $grupo['horario_desde']);
+                        $cal_h_def = (string)(int)$tmpH;
+                        $cal_m_def = (string)(int)$tmpM;
+                    }
+                ?>
+                <div class="form-section-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                    <span>📅 Programación de Calendario y Sesiones</span>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <?php if ($id): ?>
+                            <span style="font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; <?= $cal_resumen['dias'] > 0 ? 'background:#ecfdf5; color:#047857; border:1px solid #a7f3d0;' : 'background:#fef2f2; color:#b91c1c; border:1px solid #fecaca;' ?>">
+                                <?= $cal_resumen['dias'] > 0 ? "Programado: {$cal_prog_h}h {$cal_prog_m}m / {$cal_resumen['dias']} días ({$cal_resumen['sesiones']} ses.)" : 'Sin calendario programado aún' ?>
+                            </span>
+                            <a href="programar_calendario.php?grupo_id=<?= (int)$id ?>" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 5px 11px; border-radius: 7px; font-size: 0.78rem; font-weight: 700; text-decoration: none;">🗓️ Ver / Editar sesiones</a>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <div style="background: rgba(37, 99, 235, 0.035); border: 1px solid rgba(37, 99, 235, 0.16); border-radius: 14px; padding: 16px 18px; margin-bottom: 18px;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
+                        <label class="checkbox-custom-label" style="font-weight: 700; color: #1e40af; font-size: 0.9rem;">
+                            <input type="checkbox" name="cal_programar_auto" id="cal_programar_auto" value="1">
+                            Programar / generar sesiones de calendario automáticamente al guardar este grupo
+                        </label>
+                        <span style="font-size: 0.76rem; color: #64748b;">Usa la Fecha Inicio, Fecha Fin y Días de Impartición configurados arriba</span>
+                    </div>
+
+                    <div class="form-grid" id="calProgramarFields">
+                        <div class="form-group">
+                            <label>Modalidad de Sesiones:</label>
+                            <select name="cal_modalidad_sesion" id="cal_modalidad_sesion" class="form-control">
+                                <option value="Presencial" <?= (MixtaHelper::normalizarModalidad($modalidad_actual ?? '') === 'Presencial') ? 'selected' : '' ?>>🏫 Presencial</option>
+                                <option value="Teleformación" <?= (MixtaHelper::normalizarModalidad($modalidad_actual ?? '') !== 'Presencial') ? 'selected' : '' ?>>💻 Teleformación</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Tipo de Programa:</label>
+                            <select name="cal_tipo_programa" class="form-control">
+                                <option value="Contratos programa" selected>Contratos programa</option>
+                                <option value="Bonificados">Bonificados</option>
+                                <option value="Privados">Privados</option>
+                                <option value="FIP">FIP</option>
+                                <option value="Otros">Otros</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Aula:</label>
+                            <select name="cal_aula" class="form-control">
+                                <option value="Aula Virtual">Aula Virtual</option>
+                                <option value="Aula 1">Aula 1</option>
+                                <option value="Aula 2">Aula 2</option>
+                                <option value="Aula 3">Aula 3</option>
+                                <option value="Aula 4">Aula 4</option>
+                                <option value="Aula Informática">Aula Informática</option>
+                                <option value="Sala Polivalente">Sala Polivalente</option>
+                                <option value="">Sin aula</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Repetir cada:</label>
+                            <select name="cal_repetir_cada" id="cal_repetir_cada" class="form-control">
+                                <option value="seleccionados">Días seleccionados (L–D)</option>
+                                <option value="lv">Lunes a Viernes</option>
+                                <option value="todos">Todos los días (L–D)</option>
+                                <option value="finde">Fines de semana (S–D)</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label>Hora comienzo (0-23):</label>
+                            <input type="number" name="cal_hora_comienzo" id="cal_hora_comienzo" min="0" max="23" class="form-control" value="<?= htmlspecialchars($cal_h_def) ?>">
+                        </div>
+                        <div class="form-group">
+                            <label>Minuto comienzo (0-59):</label>
+                            <input type="number" name="cal_minuto_comienzo" id="cal_minuto_comienzo" min="0" max="59" class="form-control" value="<?= htmlspecialchars($cal_m_def) ?>">
+                        </div>
+                        <div class="form-group">
+                            <label>Duración (Horas):</label>
+                            <input type="number" name="cal_duracion_horas" id="cal_duracion_horas" min="0" max="15" class="form-control" value="1">
+                        </div>
+                        <div class="form-group">
+                            <label>Duración (Minutos):</label>
+                            <input type="number" name="cal_duracion_minutos" id="cal_duracion_minutos" min="0" max="59" class="form-control" value="30">
+                        </div>
+
+                        <div class="form-group col-span-2" style="justify-content: center;">
+                            <div style="display: flex; flex-wrap: wrap; gap: 14px;">
+                                <label class="checkbox-custom-label">
+                                    <input type="checkbox" name="cal_publicar" value="1" checked> Publicar
+                                </label>
+                                <label class="checkbox-custom-label">
+                                    <input type="checkbox" name="cal_sustituir" value="1" checked> Sustituir programación previa de esta modalidad
+                                </label>
+                                <label class="checkbox-custom-label">
+                                    <input type="checkbox" name="cal_saltar_festivos" id="cal_saltar_festivos" value="1" checked> Omitir festivos
+                                </label>
+                            </div>
+                        </div>
+                        <div class="form-group col-span-2">
+                            <div style="display: flex; align-items: center; justify-content: space-around; gap: 10px; background: var(--v2-surface, #ffffff); border: 1px solid rgba(37, 99, 235, 0.22); border-radius: 10px; padding: 8px 12px;">
+                                <div style="text-align: center;">
+                                    <div style="font-size: 0.68rem; text-transform: uppercase; font-weight: 700; color: #64748b;">Horario</div>
+                                    <div id="fgCalPrevHorario" style="font-size: 0.92rem; font-weight: 800; color: #1d4ed8;">09:00 – 10:30</div>
+                                </div>
+                                <div style="text-align: center;">
+                                    <div style="font-size: 0.68rem; text-transform: uppercase; font-weight: 700; color: #64748b;">Días</div>
+                                    <div id="fgCalPrevDias" style="font-size: 0.92rem; font-weight: 800; color: #1d4ed8;">0 días</div>
+                                </div>
+                                <div style="text-align: center;">
+                                    <div style="font-size: 0.68rem; text-transform: uppercase; font-weight: 700; color: #64748b;">Horas prog.</div>
+                                    <div id="fgCalPrevHoras" style="font-size: 0.92rem; font-weight: 800; color: #047857;">0h 00m</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- SECTION 7: COMUNICACIÓN Y PLANIFICACIÓN HORARIA -->
                 <div class="form-section-title">Horas y Comunicaciones</div>
                 <div class="form-grid">
-                    <div class="form-group col-span-2" style="justify-content: center;">
+                    <div class="form-group" style="justify-content: center;">
                         <label class="checkbox-custom-label">
                             <input type="checkbox" name="comunicado" value="1" <?= ($grupo['comunicado'] ?? 1) ? 'checked' : '' ?>>
-                            Comunicado
+                            Comunicado (Inicio)
                         </label>
                     </div>
                     <div class="form-group">
-                        <label>Fecha comunicación:</label>
-                        <input type="date" name="fecha_communication" class="form-control" value="<?= $grupo['fecha_comunicacion'] ?? '' ?>">
+                        <label>Fecha comunicación (Inicio):</label>
+                        <input type="date" name="fecha_comunicacion" class="form-control" value="<?= htmlspecialchars(($grupo['fecha_comunicacion'] ?? '') !== '0000-00-00' ? ($grupo['fecha_comunicacion'] ?? '') : '') ?>">
+                    </div>
+                    <div class="form-group" style="justify-content: center;">
+                        <label class="checkbox-custom-label">
+                            <input type="checkbox" name="comunicado_participantes" value="1" <?= !empty($grupo['comunicado_participantes']) ? 'checked' : '' ?>>
+                            Comunicación participantes
+                        </label>
                     </div>
                     <div class="form-group">
+                        <label>Fecha com. participantes:</label>
+                        <input type="date" name="fecha_comunicacion_participantes" class="form-control" value="<?= htmlspecialchars(($grupo['fecha_comunicacion_participantes'] ?? '') !== '0000-00-00' ? ($grupo['fecha_comunicacion_participantes'] ?? '') : '') ?>">
+                    </div>
+                    <?php
+                    $af_duracion_default = (!empty($accion['duracion']) && (float)$accion['duracion'] > 0) ? (int)$accion['duracion'] : '';
+                    $horas_af_val = (!empty($grupo['horas_af']) && (int)$grupo['horas_af'] > 0) ? (int)$grupo['horas_af'] : $af_duracion_default;
+                    $horas_tut_val = (isset($grupo['horas_tutorias_programadas']) && $grupo['horas_tutorias_programadas'] !== '' && $grupo['horas_tutorias_programadas'] !== null)
+                        ? $grupo['horas_tutorias_programadas']
+                        : ($af_duracion_default !== '' ? number_format((float)$af_duracion_default, 2, '.', '') : '0.00');
+                    ?>
+                    <div class="form-group col-span-2">
                         <label>Horas de tutorías programadas:</label>
-                        <input type="number" step="0.01" name="horas_tutorias_programadas" class="form-control" value="<?= htmlspecialchars($grupo['horas_tutorias_programadas'] ?? '25.00') ?>">
+                        <input type="number" step="0.01" name="horas_tutorias_programadas" id="grupo_horas_tutorias_input" class="form-control" value="<?= htmlspecialchars((string)$horas_tut_val) ?>">
                     </div>
-                    <div class="form-group">
+                    <div class="form-group col-span-2">
                         <label>Horas A.F.:</label>
-                        <input type="number" name="horas_af" class="form-control" value="<?= htmlspecialchars($grupo['horas_af'] ?? '25') ?>">
+                        <input type="number" name="horas_af" id="grupo_horas_af_input" step="0.5" min="0" class="form-control" value="<?= htmlspecialchars((string)$horas_af_val) ?>" placeholder="Horas de la AF">
                     </div>
+                    <?php
+                    $grpMixtaObj = MixtaHelper::getHorasObjetivo($grupo ?? [], $af_actual ?? null);
+                    $grpHpVal = isset($grupo['horas_presenciales']) && $grupo['horas_presenciales'] !== null && $grupo['horas_presenciales'] !== '' ? $grupo['horas_presenciales'] : $grpMixtaObj['presenciales'];
+                    $grpHtVal = isset($grupo['horas_teleformacion']) && $grupo['horas_teleformacion'] !== null && $grupo['horas_teleformacion'] !== '' ? $grupo['horas_teleformacion'] : $grpMixtaObj['teleformacion'];
+                    ?>
+                    <div id="grupo_mixta_horas_wrap" class="form-group col-span-4" style="<?= MixtaHelper::esMixta($modalidad_actual ?? '') ? '' : 'display:none;' ?> background:#f0f9ff; border:1px solid #bae6fd; border-radius:10px; padding:12px 14px;">
+                        <div style="display:grid; grid-template-columns: 1fr 1fr 2fr; gap:12px; align-items:end;">
+                            <div>
+                                <label style="color:#0369a1; font-weight:700;">Horas Presenciales (P):</label>
+                                <input type="number" name="horas_presenciales" id="grupo_horas_p_input" step="0.5" min="0" class="form-control" value="<?= htmlspecialchars((string)$grpHpVal) ?>">
+                            </div>
+                            <div>
+                                <label style="color:#0f766e; font-weight:700;">Horas Teleformación (T):</label>
+                                <input type="number" name="horas_teleformacion" id="grupo_horas_t_input" step="0.5" min="0" class="form-control" value="<?= htmlspecialchars((string)$grpHtVal) ?>">
+                            </div>
+                            <div id="grupo_mixta_aviso" style="font-size:0.82rem; font-weight:600;"></div>
+                        </div>
+                    </div>
+                    <script>
+                    (function(){
+                        const mod = document.getElementById('grupo_modalidad_select');
+                        const wrap = document.getElementById('grupo_mixta_horas_wrap');
+                        const tot = document.getElementById('grupo_horas_af_input');
+                        const hp = document.getElementById('grupo_horas_p_input');
+                        const ht = document.getElementById('grupo_horas_t_input');
+                        const av = document.getElementById('grupo_mixta_aviso');
+                        function upd(){
+                            if (!mod || !wrap) return;
+                            const isM = mod.value === 'Mixta';
+                            wrap.style.display = isM ? 'block' : 'none';
+                            if (isM && av) {
+                                const d = parseFloat(tot?.value)||0, p = parseFloat(hp?.value)||0, t = parseFloat(ht?.value)||0;
+                                const s = Math.round((p+t)*100)/100;
+                                av.innerHTML = Math.abs(s - d) > 0.01
+                                    ? `<span style="color:#b45309;">⚠ P+T = ${s}h (Horas AF: ${d}h). Puedes guardar igualmente.</span>`
+                                    : `<span style="color:#047857;">✓ Cuadra con las ${d}h totales del grupo.</span>`;
+                            }
+                        }
+                        if (mod) {
+                            mod.addEventListener('change', upd);
+                            [tot, hp, ht].forEach(el => el && el.addEventListener('input', upd));
+                            upd();
+                        }
+                    })();
+                    </script>
                 </div>
 
                 <!-- SECTION 8: UBICACIÓN Y CONTROL -->
@@ -1046,35 +1549,8 @@ $ccaa = [
                         </div>
                     </div>
                     <div class="form-group">
-                        <label>Días de Impartición:</label>
-                        <div class="checkbox-row">
-                            <label class="checkbox-custom-label">
-                                <input type="checkbox" name="dias_lunes" value="1" <?= ($grupo['dias_lunes'] ?? 1) ? 'checked' : '' ?>> Lunes
-                            </label>
-                            <label class="checkbox-custom-label">
-                                <input type="checkbox" name="dias_martes" value="1" <?= ($grupo['dias_martes'] ?? 1) ? 'checked' : '' ?>> Martes
-                            </label>
-                            <label class="checkbox-custom-label">
-                                <input type="checkbox" name="dias_miercoles" value="1" <?= ($grupo['dias_miercoles'] ?? 1) ? 'checked' : '' ?>> Miércoles
-                            </label>
-                            <label class="checkbox-custom-label">
-                                <input type="checkbox" name="dias_jueves" value="1" <?= ($grupo['dias_jueves'] ?? 1) ? 'checked' : '' ?>> Jueves
-                            </label>
-                            <label class="checkbox-custom-label">
-                                <input type="checkbox" name="dias_viernes" value="1" <?= ($grupo['dias_viernes'] ?? 1) ? 'checked' : '' ?>> Viernes
-                            </label>
-                            <label class="checkbox-custom-label">
-                                <input type="checkbox" name="dias_sabado" value="1" <?= ($grupo['dias_sabado'] ?? 0) ? 'checked' : '' ?>> Sábado
-                            </label>
-                            <label class="checkbox-custom-label">
-                                <input type="checkbox" name="dias_domingo" value="1" <?= ($grupo['dias_domingo'] ?? 0) ? 'checked' : '' ?>> Domingo
-                            </label>
-                        </div>
-                    </div>
-
-                    <div class="form-group col-span-4">
-                        <label>Información del Horario (Texto libre):</label>
-                        <input type="text" name="horario_info" class="form-control" value="<?= htmlspecialchars($grupo['horario_info'] ?? '09:00 a 10:00 h') ?>" placeholder="Ej: 09:00 a 10:00 h">
+                        <label>Fecha de Inspección:</label>
+                        <input type="date" name="fecha_inspeccion" class="form-control" value="<?= htmlspecialchars(($grupo['fecha_inspeccion'] ?? '') !== '0000-00-00' ? ($grupo['fecha_inspeccion'] ?? '') : '') ?>">
                     </div>
                 </div>
 
@@ -1214,20 +1690,265 @@ $ccaa = [
 
             const modSelect = document.getElementById('grupo_modalidad_select');
             const sedeSelect = document.getElementById('grupo_sede_id_select');
-            if (modSelect && sedeSelect) {
-                function checkModality() {
-                    const val = modSelect.value;
-                    if (val === 'Teleformación' || val === 'Teleformacion') {
-                        for (let opt of sedeSelect.options) {
-                            if (opt.text.trim().toUpperCase() === 'GRANADA') {
-                                opt.selected = true;
-                                break;
-                            }
+            function checkModality() {
+                if (!modSelect || !sedeSelect) return;
+                const val = modSelect.value;
+                if (val === 'Teleformación' || val === 'Teleformacion') {
+                    for (let opt of sedeSelect.options) {
+                        if (opt.text.trim().toUpperCase() === 'GRANADA') {
+                            opt.selected = true;
+                            break;
                         }
                     }
                 }
+            }
+            if (modSelect && sedeSelect) {
                 modSelect.addEventListener('change', checkModality);
             }
+
+            // --- Filtrado dinámico de Acciones Formativas por Plan y autocompletado ---
+            const ACCIONES_CATALOGO = <?= json_encode($acciones_catalogo, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+            const PLANES_CATALOGO = <?= json_encode($planes, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+
+            const planSelect = document.getElementById('grupo_plan_select');
+            const convSelect = document.getElementById('grupo_convocatoria_select');
+            const afSelect = document.getElementById('grupo_accion_select');
+            const hiddenAccionId = document.getElementById('hidden_accion_id');
+            const hiddenCursoId = document.getElementById('hidden_curso_id');
+            const numAcInput = document.getElementById('grupo_num_ac_input');
+            const horasAfInput = document.getElementById('grupo_horas_af_input');
+            const horasTutInput = document.getElementById('grupo_horas_tutorias_input');
+            const codigoPlatInput = document.getElementById('grupo_codigo_plat_input');
+            const expedienteInput = document.getElementById('grupo_expediente_input');
+            const bannerTitulo = document.getElementById('af_banner_titulo');
+            const bannerMeta = document.getElementById('af_banner_meta');
+            const afCountBadge = document.getElementById('af_plan_count_badge');
+
+            function formatAfLabel(af) {
+                const parts = [];
+                if (af.num_accion !== '') parts.push('Nº ' + af.num_accion);
+                const titulo = af.titulo || af.abreviatura || ('AF #' + af.id);
+                if (af.abreviatura && titulo.toLowerCase().indexOf(af.abreviatura.toLowerCase()) === -1) {
+                    parts.push(af.abreviatura + ' - ' + titulo);
+                } else {
+                    parts.push(titulo);
+                }
+                let text = parts.join(' · ');
+                if (af.duracion > 0) text += ' (' + af.duracion + 'h)';
+                return text;
+            }
+
+            function aplicarDatosAccion(af, flash = true) {
+                if (!af) return;
+                if (hiddenAccionId) hiddenAccionId.value = af.id || '';
+                if (hiddenCursoId) hiddenCursoId.value = af.curso_id || '';
+
+                if (planSelect && af.plan_id && String(planSelect.value) !== String(af.plan_id)) {
+                    planSelect.value = String(af.plan_id);
+                }
+                if (convSelect && af.convocatoria_id) {
+                    convSelect.value = String(af.convocatoria_id);
+                }
+                if (numAcInput && af.num_accion !== '') {
+                    numAcInput.value = af.num_accion;
+                    if (flash) flashElement(numAcInput);
+                }
+                if (horasAfInput && af.duracion > 0) {
+                    horasAfInput.value = af.duracion;
+                    if (flash) flashElement(horasAfInput);
+                }
+                if (horasTutInput && af.duracion > 0) {
+                    horasTutInput.value = Number(af.duracion).toFixed(2);
+                    if (flash) flashElement(horasTutInput);
+                }
+                if (modSelect && af.modalidad) {
+                    modSelect.value = af.modalidad;
+                    checkModality();
+                    if (flash) flashElement(modSelect);
+                }
+                if (codigoPlatInput && af.codigo_plat) {
+                    codigoPlatInput.value = af.codigo_plat;
+                    if (flash) flashElement(codigoPlatInput);
+                }
+                if (expedienteInput && af.expediente) {
+                    expedienteInput.value = af.expediente;
+                    if (flash) flashElement(expedienteInput);
+                }
+                if (bannerTitulo) {
+                    bannerTitulo.textContent = af.titulo || '---';
+                }
+                if (bannerMeta) {
+                    const metaBits = ['Acción Nº ' + (af.num_accion || '0')];
+                    if (af.duracion > 0) metaBits.push(af.duracion + ' horas');
+                    if (af.modalidad) metaBits.push(af.modalidad);
+                    bannerMeta.textContent = '(' + metaBits.join(' · ') + ')';
+                }
+            }
+
+            function poblarAccionesPorPlan(planId, preserveAfId) {
+                if (!afSelect) return;
+                const pid = parseInt(planId, 10) || 0;
+                const filtradas = pid > 0
+                    ? ACCIONES_CATALOGO.filter(a => a.plan_id === pid)
+                    : ACCIONES_CATALOGO;
+
+                afSelect.innerHTML = '';
+                const placeholder = document.createElement('option');
+                placeholder.value = '';
+                placeholder.textContent = pid > 0
+                    ? (filtradas.length ? 'Seleccione acción formativa de este plan...' : 'No hay acciones formativas en este plan')
+                    : 'Seleccione acción formativa...';
+                afSelect.appendChild(placeholder);
+
+                let foundSelected = false;
+                filtradas.forEach(af => {
+                    const opt = document.createElement('option');
+                    opt.value = String(af.id);
+                    opt.textContent = formatAfLabel(af);
+                    if (preserveAfId && String(af.id) === String(preserveAfId)) {
+                        opt.selected = true;
+                        foundSelected = true;
+                    }
+                    afSelect.appendChild(opt);
+                });
+
+                if (afCountBadge) {
+                    afCountBadge.textContent = pid > 0
+                        ? '(' + filtradas.length + ' ' + (filtradas.length === 1 ? 'acción en este plan' : 'acciones en este plan') + ')'
+                        : '(' + filtradas.length + ' acciones)';
+                }
+
+                if (!foundSelected && preserveAfId) {
+                    if (hiddenAccionId) hiddenAccionId.value = '';
+                    if (hiddenCursoId) hiddenCursoId.value = '';
+                }
+            }
+
+            if (planSelect && afSelect) {
+                // Mostrar contador inicial sin perder la selección PHP
+                const initialPlanId = parseInt(planSelect.value, 10) || 0;
+                const initialCount = initialPlanId > 0
+                    ? ACCIONES_CATALOGO.filter(a => a.plan_id === initialPlanId).length
+                    : ACCIONES_CATALOGO.length;
+                if (afCountBadge) {
+                    afCountBadge.textContent = initialPlanId > 0
+                        ? '(' + initialCount + ' ' + (initialCount === 1 ? 'acción en este plan' : 'acciones en este plan') + ')'
+                        : '(' + initialCount + ' acciones)';
+                }
+
+                planSelect.addEventListener('change', function() {
+                    const pid = parseInt(this.value, 10) || 0;
+                    const planObj = PLANES_CATALOGO.find(p => parseInt(p.id, 10) === pid);
+                    if (planObj) {
+                        if (convSelect && planObj.convocatoria_id) {
+                            convSelect.value = String(planObj.convocatoria_id);
+                        }
+                        if (expedienteInput) {
+                            const exp = planObj.conv_codigo_expediente || planObj.codigo || '';
+                            if (exp) {
+                                expedienteInput.value = exp;
+                                flashElement(expedienteInput);
+                            }
+                        }
+                    }
+                    poblarAccionesPorPlan(pid, 0);
+                    if (hiddenAccionId) hiddenAccionId.value = '';
+                    if (hiddenCursoId) hiddenCursoId.value = '';
+                    if (bannerTitulo) bannerTitulo.textContent = '---';
+                    if (bannerMeta) bannerMeta.textContent = '(Seleccione una acción formativa del plan)';
+                });
+
+                afSelect.addEventListener('change', function() {
+                    const aid = parseInt(this.value, 10) || 0;
+                    const af = ACCIONES_CATALOGO.find(a => a.id === aid);
+                    if (af) {
+                        aplicarDatosAccion(af, true);
+                    } else {
+                        if (hiddenAccionId) hiddenAccionId.value = '';
+                        if (hiddenCursoId) hiddenCursoId.value = '';
+                    }
+                });
+            }
+
+            // --- Previsión en vivo del Programador de Calendario integrado ---
+            const FG_FESTIVOS = new Set(<?= json_encode(array_values($festivos_cal)) ?>);
+            const fgCalH = document.getElementById('cal_hora_comienzo');
+            const fgCalM = document.getElementById('cal_minuto_comienzo');
+            const fgCalDH = document.getElementById('cal_duracion_horas');
+            const fgCalDM = document.getElementById('cal_duracion_minutos');
+            const fgCalRep = document.getElementById('cal_repetir_cada');
+            const fgCalFest = document.getElementById('cal_saltar_festivos');
+
+            function fgPad2(n) { return String(Math.max(0, parseInt(n, 10) || 0)).padStart(2, '0'); }
+
+            function recalcularCalendarioGrupo() {
+                if (!fgCalH || !fgCalM || !fgCalDH || !fgCalDM) return;
+                const h = Math.max(0, Math.min(23, parseInt(fgCalH.value, 10) || 0));
+                const m = Math.max(0, Math.min(59, parseInt(fgCalM.value, 10) || 0));
+                const dh = Math.max(0, parseInt(fgCalDH.value, 10) || 0);
+                const dm = Math.max(0, parseInt(fgCalDM.value, 10) || 0);
+                const durMin = (dh * 60) + dm;
+                const endMin = (h * 60 + m + durMin) % 1440;
+
+                const elH = document.getElementById('fgCalPrevHorario');
+                const elD = document.getElementById('fgCalPrevDias');
+                const elT = document.getElementById('fgCalPrevHoras');
+                if (elH) elH.textContent = `${fgPad2(h)}:${fgPad2(m)} – ${fgPad2(Math.floor(endMin / 60))}:${fgPad2(endMin % 60)}`;
+
+                const iniVal = inputInicio ? inputInicio.value : '';
+                const finVal = inputFin ? inputFin.value : '';
+                if (!iniVal || !finVal || finVal < iniVal || durMin <= 0) {
+                    if (elD) elD.textContent = '0 días';
+                    if (elT) elT.textContent = '0h 00m';
+                    return;
+                }
+
+                const mode = fgCalRep ? fgCalRep.value : 'seleccionados';
+                const activeDays = new Set();
+                if (mode === 'todos') { [1,2,3,4,5,6,7].forEach(d => activeDays.add(d)); }
+                else if (mode === 'lv') { [1,2,3,4,5].forEach(d => activeDays.add(d)); }
+                else if (mode === 'finde') { [6,7].forEach(d => activeDays.add(d)); }
+                else {
+                    const dayNames = ['', 'dias_lunes', 'dias_martes', 'dias_miercoles', 'dias_jueves', 'dias_viernes', 'dias_sabado', 'dias_domingo'];
+                    for (let d = 1; d <= 7; d++) {
+                        const cb = document.querySelector(`input[name="${dayNames[d]}"]`);
+                        if (cb && cb.checked) activeDays.add(d);
+                    }
+                }
+
+                const [y1, mo1, d1] = iniVal.split('-').map(Number);
+                const [y2, mo2, d2] = finVal.split('-').map(Number);
+                const cur = new Date(y1, mo1 - 1, d1);
+                const end = new Date(y2, mo2 - 1, d2);
+                const skipFest = fgCalFest && fgCalFest.checked;
+                let count = 0;
+
+                while (cur <= end) {
+                    const jsDow = cur.getDay();
+                    const isoDow = jsDow === 0 ? 7 : jsDow;
+                    const isoDate = `${cur.getFullYear()}-${fgPad2(cur.getMonth() + 1)}-${fgPad2(cur.getDate())}`;
+                    if (activeDays.has(isoDow) && !(skipFest && FG_FESTIVOS.has(isoDate))) {
+                        count++;
+                    }
+                    cur.setDate(cur.getDate() + 1);
+                }
+
+                const totMin = count * durMin;
+                if (elD) elD.textContent = count + (count === 1 ? ' día' : ' días');
+                if (elT) elT.textContent = `${Math.floor(totMin / 60)}h ${fgPad2(totMin % 60)}m`;
+            }
+
+            [inputInicio, inputFin, fgCalH, fgCalM, fgCalDH, fgCalDM, fgCalRep, fgCalFest].forEach(el => {
+                if (el) {
+                    el.addEventListener('change', recalcularCalendarioGrupo);
+                    el.addEventListener('input', recalcularCalendarioGrupo);
+                }
+            });
+            ['dias_lunes','dias_martes','dias_miercoles','dias_jueves','dias_viernes','dias_sabado','dias_domingo'].forEach(dn => {
+                const cb = document.querySelector(`input[name="${dn}"]`);
+                if (cb) cb.addEventListener('change', recalcularCalendarioGrupo);
+            });
+            recalcularCalendarioGrupo();
         });
     })();
     </script>

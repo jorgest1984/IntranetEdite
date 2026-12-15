@@ -5,8 +5,12 @@ ini_set('display_startup_errors', 1);
 error_reporting(E_ALL);
 
 require_once 'includes/auth.php';
+require_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_LECTURA, ROLE_ADMINISTRATIVO, ROLE_PRACTICAS]);
 require_once 'includes/config.php';
+require_once 'includes/MixtaHelper.php';
 require_once 'includes/fpdf/fpdf.php';
+
+MixtaHelper::ensureSchema($pdo);
 
 $grupo_id = isset($_GET['grupo_id']) ? (int)$_GET['grupo_id'] : 0;
 if (!$grupo_id) {
@@ -14,10 +18,11 @@ if (!$grupo_id) {
 }
 
 // 1. Obtener datos del grupo y su curso
-$stmt = $pdo->prepare("SELECT g.*, af.num_accion, af.modalidad as af_modalidad, af.duracion as af_duracion, c.nombre_largo as curso_titulo
+$stmt = $pdo->prepare("SELECT g.*, af.num_accion, af.modalidad as af_modalidad, af.duracion as af_duracion, af.p as af_p, af.t as af_t,
+                              COALESCE(NULLIF(TRIM(af.titulo), ''), c.nombre_largo) as curso_titulo
                        FROM grupos g
                        JOIN acciones_formativas af ON g.accion_id = af.id
-                       JOIN cursos c ON af.curso_id = c.id
+                       LEFT JOIN cursos c ON af.curso_id = c.id
                        WHERE g.id = ?");
 $stmt->execute([$grupo_id]);
 $grupo = $stmt->fetch();
@@ -25,6 +30,36 @@ $grupo = $stmt->fetch();
 if (!$grupo) {
     die("Grupo no encontrado.");
 }
+
+// 1B. Cargar sesiones reales de calendario_sesiones si existen
+$sesiones_reales = [];
+$dias_modalidad = []; // 'Y-m-d' => ['P' => bool, 'T' => bool]
+$horas_por_mes_reales = []; // 'Y-m' => float horas
+$horarios_reales_p = [];
+$horarios_reales_t = [];
+try {
+    $stSes = $pdo->prepare("SELECT fecha, modalidad, hora_inicio, hora_fin, duracion_minutos FROM calendario_sesiones WHERE grupo_id = ? ORDER BY fecha ASC, hora_inicio ASC");
+    $stSes->execute([$grupo_id]);
+    $sesiones_reales = $stSes->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($sesiones_reales as $sr) {
+        $f = $sr['fecha'];
+        $mItem = MixtaHelper::normalizarModalidadItem($sr['modalidad'] ?? 'Presencial', 'Presencial');
+        if (!isset($dias_modalidad[$f])) $dias_modalidad[$f] = ['P' => false, 'T' => false];
+        $tramo = substr($sr['hora_inicio'], 0, 5) . ' a ' . substr($sr['hora_fin'], 0, 5);
+        if ($mItem === 'Presencial') {
+            $dias_modalidad[$f]['P'] = true;
+            $horarios_reales_p[$tramo] = true;
+        } else {
+            $dias_modalidad[$f]['T'] = true;
+            $horarios_reales_t[$tramo] = true;
+        }
+        $tsS = strtotime($f);
+        $kMes = ((int)date('Y', $tsS)) . '-' . ((int)date('m', $tsS));
+        if (!isset($horas_por_mes_reales[$kMes])) $horas_por_mes_reales[$kMes] = 0.0;
+        $horas_por_mes_reales[$kMes] += ((int)$sr['duracion_minutos']) / 60.0;
+    }
+} catch (Throwable $e) {}
+$usa_sesiones_reales = !empty($sesiones_reales);
 
 // 2. Obtener días marcados como festivos/vacaciones en el rango del grupo
 $stmtFestivos = $pdo->prepare("SELECT fecha FROM calendario_dias WHERE fecha BETWEEN ? AND ? AND (es_nacional = 1 OR es_vacacion = 1)");
@@ -80,8 +115,19 @@ while ($curr_ts <= $end_ts) {
 }
 
 // Horas totales y modalidad
-$horas_totales = (float)($grupo['horas_af'] ?: $grupo['af_duracion']);
-$modalidad = $grupo['modalidad'] ?: ($grupo['af_modalidad'] ?: 'Teleformación');
+$objHoras = MixtaHelper::getHorasObjetivo($grupo, [
+    'modalidad' => $grupo['af_modalidad'] ?? '',
+    'duracion' => $grupo['af_duracion'] ?? 0,
+    'p' => $grupo['af_p'] ?? 0,
+    't' => $grupo['af_t'] ?? 0,
+]);
+$horas_totales = $objHoras['total'];
+$modalidad = $objHoras['modalidad'];
+$es_mixta = $objHoras['es_mixta'];
+$modalidad_display = $modalidad;
+if ($es_mixta && ($objHoras['presenciales'] > 0 || $objHoras['teleformacion'] > 0)) {
+    $modalidad_display = "Mixta (" . MixtaHelper::formatHoras($objHoras['presenciales']) . "h Presencial + " . MixtaHelper::formatHoras($objHoras['teleformacion']) . "h Teleformación)";
+}
 
 // Calcular horas por sesión
 $horas_por_sesion = 0.0;
@@ -207,7 +253,20 @@ $pdf->SetTextColor(0, 108, 228);
 $pdf->Cell(20, 7, pdf_utf8('Horario:'), 1, 0, 'L', true);
 $pdf->SetTextColor(30, 41, 59);
 $pdf->SetFont('Arial', '', 8.5);
-$horario_str = (!empty($grupo['horario_desde']) && !empty($grupo['horario_hasta'])) ? ($grupo['horario_desde'] . ' a ' . $grupo['horario_hasta']) : ($grupo['horario_info'] ?: '17:00 a 18:30');
+$horario_parts = [];
+if ($es_mixta) {
+    $hpStr = !empty($horarios_reales_p) ? implode(', ', array_keys($horarios_reales_p))
+        : ((!empty($grupo['horario_presencial_desde']) && !empty($grupo['horario_presencial_hasta'])) ? ($grupo['horario_presencial_desde'] . ' a ' . $grupo['horario_presencial_hasta']) : '');
+    $htStr = !empty($horarios_reales_t) ? implode(', ', array_keys($horarios_reales_t))
+        : ((!empty($grupo['horario_telef_desde']) && !empty($grupo['horario_telef_hasta'])) ? ($grupo['horario_telef_desde'] . ' a ' . $grupo['horario_telef_hasta']) : '');
+    if ($hpStr) $horario_parts[] = 'P: ' . $hpStr;
+    if ($htStr) $horario_parts[] = 'T: ' . $htStr;
+}
+if (!empty($horario_parts)) {
+    $horario_str = implode(' | ', $horario_parts);
+} else {
+    $horario_str = (!empty($grupo['horario_desde']) && !empty($grupo['horario_hasta'])) ? ($grupo['horario_desde'] . ' a ' . $grupo['horario_hasta']) : ($grupo['horario_info'] ?: '17:00 a 18:30');
+}
 $pdf->Cell(75, 7, pdf_utf8($horario_str), 1, 1, 'L');
 
 // Fila 3: Horas totales, Modalidad
@@ -223,7 +282,7 @@ $pdf->SetTextColor(0, 108, 228);
 $pdf->Cell(25, 7, pdf_utf8('Modalidad:'), 1, 0, 'L', true);
 $pdf->SetTextColor(30, 41, 59);
 $pdf->SetFont('Arial', '', 8.5);
-$pdf->Cell(115, 7, pdf_utf8($modalidad), 1, 1, 'L');
+$pdf->Cell(115, 7, pdf_utf8($modalidad_display), 1, 1, 'L');
 
 // Fila 4: Fecha de inicio, Fecha finalización
 $pdf->SetFont('Arial', 'B', 8.5);
@@ -299,12 +358,24 @@ foreach ($meses_a_dibujar as $index => $m_data) {
     for ($d = 1; $d <= $days_in_month; $d++) {
         $fecha_str = sprintf("%04d-%02d-%02d", $y, $m, $d);
         
-        $is_lectivo = in_array($fecha_str, $lectivos_list);
+        $is_lectivo = $usa_sesiones_reales ? isset($dias_modalidad[$fecha_str]) : in_array($fecha_str, $lectivos_list);
         $is_weekend = ($current_dow == 6 || $current_dow == 7);
         
-        // Configurar color de fondo según tipo de día
+        // Configurar color de fondo según tipo de día y modalidad
         if ($is_lectivo) {
-            $pdf->SetFillColor(254, 240, 138); // Amarillo claro
+            if ($usa_sesiones_reales) {
+                $hasP = !empty($dias_modalidad[$fecha_str]['P']);
+                $hasT = !empty($dias_modalidad[$fecha_str]['T']);
+                if ($hasP && $hasT) {
+                    $pdf->SetFillColor(167, 243, 208); // Verde agua (Presencial + Teleformación)
+                } elseif ($hasP) {
+                    $pdf->SetFillColor(191, 219, 254); // Azul claro (Presencial)
+                } else {
+                    $pdf->SetFillColor(254, 240, 138); // Amarillo claro (Teleformación)
+                }
+            } else {
+                $pdf->SetFillColor(254, 240, 138); // Amarillo claro
+            }
             $pdf->SetFont('Arial', 'B', 7);
             $fill = true;
         } elseif ($is_weekend) {
@@ -335,6 +406,22 @@ $max_rows = ceil(count($meses_a_dibujar) / 3);
 $footer_start_y = $start_y + ($max_rows * ($row_height + $row_gap)) + 4;
 $pdf->SetY($footer_start_y);
 
+// Leyenda de colores cuando se usan sesiones reales o formación mixta
+if ($usa_sesiones_reales) {
+    $pdf->SetFont('Arial', 'B', 7.5);
+    $pdf->SetTextColor(30, 41, 59);
+    $pdf->SetFillColor(191, 219, 254);
+    $pdf->Cell(6, 4, '', 1, 0, 'C', true);
+    $pdf->Cell(34, 4, pdf_utf8(' Sesión Presencial'), 0, 0, 'L');
+    $pdf->SetFillColor(254, 240, 138);
+    $pdf->Cell(6, 4, '', 1, 0, 'C', true);
+    $pdf->Cell(42, 4, pdf_utf8(' Sesión Teleformación'), 0, 0, 'L');
+    $pdf->SetFillColor(167, 243, 208);
+    $pdf->Cell(6, 4, '', 1, 0, 'C', true);
+    $pdf->Cell(55, 4, pdf_utf8(' Ambas modalidades (P + T)'), 0, 1, 'L');
+    $pdf->Ln(2);
+}
+
 // ─── TEXTOS AVISOS E INSTRUCCIONES ──────────────────────────────────────────
 $pdf->SetFont('Arial', 'I', 8);
 $pdf->SetTextColor(71, 85, 105);
@@ -343,8 +430,16 @@ $pdf->SetTextColor(71, 85, 105);
 $horario_clean = rtrim(trim($horario_str), 'h');
 $horario_clean = rtrim($horario_clean); // trim trailing space left after stripping 'h'
 
-$obs1 = "El horario de tutorias normalmente sera de " . $horario_clean . " h.";
-$obs2 = "Los participantes tienen la opcion de conectarse a la plataforma las 24 horas del dia los 7 dias de la semana.";
+if ($es_mixta) {
+    $obs1 = "Formación en modalidad Mixta (" . MixtaHelper::formatHoras($objHoras['presenciales']) . "h presenciales y " . MixtaHelper::formatHoras($objHoras['teleformacion']) . "h de teleformación). Horario: " . $horario_clean . ".";
+    $obs2 = "Las sesiones presenciales se impartirán en el centro asignado y la parte de teleformación estará disponible en el Aula Virtual 24h/7d.";
+} elseif ($modalidad === 'Presencial') {
+    $obs1 = "El horario de impartición presencial será de " . $horario_clean . " h.";
+    $obs2 = "La asistencia a las sesiones presenciales programadas en el calendario es obligatoria.";
+} else {
+    $obs1 = "El horario de tutorias normalmente sera de " . $horario_clean . " h.";
+    $obs2 = "Los participantes tienen la opcion de conectarse a la plataforma las 24 horas del dia los 7 dias de la semana.";
+}
 
 $pdf->Cell(0, 4.5, pdf_utf8($obs1), 0, 1, 'L');
 $pdf->Cell(0, 4.5, pdf_utf8($obs2), 0, 1, 'L');
@@ -387,15 +482,18 @@ $pdf->SetTextColor(30, 41, 59);
 $total_check = 0.0;
 foreach ($meses_a_dibujar as $m_data) {
     $key = $m_data['year'] . '-' . $m_data['month'];
-    $days = isset($lectivos_por_mes[$key]) ? $lectivos_por_mes[$key] : 0;
-    $hours = $days * $horas_por_sesion;
+    if ($usa_sesiones_reales) {
+        $hours = isset($horas_por_mes_reales[$key]) ? $horas_por_mes_reales[$key] : 0.0;
+    } else {
+        $days = isset($lectivos_por_mes[$key]) ? $lectivos_por_mes[$key] : 0;
+        $hours = $days * $horas_por_sesion;
+    }
     $total_check += $hours;
     
     $pdf->Cell($cell_w, 7, $hours > 0 ? number_format($hours, 2) : '0.00', 1, 0, 'C');
 }
 $pdf->SetFont('Arial', 'B', 8);
-// Cuidado con decimales de redondeo, mostramos el total teórico asignado
-$pdf->Cell($cell_w, 7, number_format($horas_totales, 2), 1, 1, 'C');
+$pdf->Cell($cell_w, 7, number_format($usa_sesiones_reales && $total_check > 0 ? $total_check : $horas_totales, 2), 1, 1, 'C');
 
 // Limpiar buffer de salida para evitar "Some data has already been output"
 if (ob_get_length()) {

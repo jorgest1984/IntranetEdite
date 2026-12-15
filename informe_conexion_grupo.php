@@ -5,6 +5,7 @@ ini_set('display_startup_errors', 1);
 error_reporting(E_ALL);
 
 require_once 'includes/auth.php';
+require_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_LECTURA, ROLE_ADMINISTRATIVO, ROLE_PRACTICAS]);
 require_once 'includes/config.php';
 require_once 'includes/moodle_db.php';
 
@@ -14,10 +15,16 @@ if (!$grupo_id) {
 }
 
 // 1. Obtener datos del grupo y su curso
-$stmt = $pdo->prepare("SELECT g.*, af.num_accion, c.nombre_largo as curso_titulo, af.id_plataforma as course_moodle_id
+$stmt = $pdo->prepare("SELECT g.*, af.num_accion, COALESCE(NULLIF(TRIM(af.titulo), ''), c.nombre_largo) as curso_titulo,
+                              COALESCE(NULLIF(g.id_plataforma, 0), NULLIF(g.codigo_plat, 0), NULLIF(af.id_plataforma, 0), NULLIF(c.moodle_id, 0), 0) as course_moodle_id,
+                              u1.nombre as tutor_g_nom, u1.apellidos as tutor_g_ape, u1.email as tutor_g_email, u1.username as tutor_g_user,
+                              u2.nombre as tutor_af_nom, u2.apellidos as tutor_af_ape, u2.email as tutor_af_email, u2.username as tutor_af_user,
+                              af.email_tutor_gestion
                        FROM grupos g
                        JOIN acciones_formativas af ON g.accion_id = af.id
-                       JOIN cursos c ON af.curso_id = c.id
+                       LEFT JOIN cursos c ON af.curso_id = c.id
+                       LEFT JOIN usuarios u1 ON g.tutor_id = u1.id
+                       LEFT JOIN usuarios u2 ON af.tutor1_id = u2.id
                        WHERE g.id = ?");
 $stmt->execute([$grupo_id]);
 $grupo = $stmt->fetch();
@@ -48,26 +55,9 @@ $courseMoodleId = (int)$grupo['course_moodle_id'];
 $moodleDb = new MoodleDB();
 $moodleConnected = $moodleDb->isConnected();
 
+$timeData = ['events' => [], 'scorm_seconds' => [], 'scorm_last_ts' => []];
 if ($moodleConnected && !empty($moodleUserIds)) {
-    try {
-        $mpdo = $moodleDb->getPDO();
-        $prefix = defined('MOODLE_DB_PREFIX') ? MOODLE_DB_PREFIX : 'avefp_';
-        
-        $placeholders = implode(',', array_fill(0, count($moodleUserIds), '?'));
-        $sqlLogs = "SELECT userid, timecreated 
-                    FROM {$prefix}logstore_standard_log 
-                    WHERE courseid = ? AND userid IN ($placeholders) 
-                    ORDER BY userid ASC, timecreated ASC";
-        $stmtLogs = $mpdo->prepare($sqlLogs);
-        $params = array_merge([$courseMoodleId], $moodleUserIds);
-        $stmtLogs->execute($params);
-        
-        while ($row = $stmtLogs->fetch(PDO::FETCH_ASSOC)) {
-            $user_logs[(int)$row['userid']][] = (int)$row['timecreated'];
-        }
-    } catch (Exception $e) {
-        // Fallback silencioso
-    }
+    $timeData = $moodleDb->fetchCourseEventsAndScormTime($courseMoodleId, $moodleUserIds);
 }
 
 // Funciones helpers
@@ -82,54 +72,84 @@ function format_duration_hm($seconds) {
     return "{$hours} h {$mins} min";
 }
 
-// 4. Calcular sesiones por alumno
+// 4. Calcular sesiones por alumno (incluyendo tiempo real de estudio SCORM)
 $student_sessions = [];
 foreach ($alumnos as $al) {
     $muid = (int)$al['moodle_user_id'];
-    $times = isset($user_logs[$muid]) ? $user_logs[$muid] : [];
+    $evts = $timeData['events'][$muid] ?? [];
+    $scormSec = $timeData['scorm_seconds'][$muid] ?? 0;
+    $scormLastTs = $timeData['scorm_last_ts'][$muid] ?? 0;
+    $calc = MoodleDB::calculateSessionsFromEvents($evts, $scormSec, $scormLastTs);
+
     $sessions = [];
-    $total_seconds = 0;
-    
-    if (!empty($times)) {
-        sort($times);
-        $current_start = $times[0];
-        $current_last = $times[0];
-        $n = count($times);
-        
-        for ($i = 1; $i < $n; $i++) {
-            $diff = $times[$i] - $current_last;
-            if ($diff < 1800) { // 30 minutos
-                $current_last = $times[$i];
-            } else {
-                $approx = $current_last - $current_start + 120; // 2 min cortesía
-                $sessions[] = [
-                    'date' => date('d/m/Y', $current_start),
-                    'day' => get_day_of_week_es($current_start),
-                    'start_time' => date('H:i', $current_start),
-                    'approx' => $approx,
-                    'adjusted' => $approx
-                ];
-                $total_seconds += $approx;
-                
-                $current_start = $times[$i];
-                $current_last = $times[$i];
-            }
-        }
-        $approx = $current_last - $current_start + 120;
+    foreach ($calc['sessions'] as $s) {
+        $startTs = $s['start'];
+        $approx = $s['duration'];
         $sessions[] = [
-            'date' => date('d/m/Y', $current_start),
-            'day' => get_day_of_week_es($current_start),
-            'start_time' => date('H:i', $current_start),
+            'date' => date('d/m/Y', $startTs),
+            'day' => get_day_of_week_es($startTs) . (!empty($s['is_scorm_extra']) ? ' (SCORM)' : ''),
+            'start_time' => date('H:i', $startTs),
             'approx' => $approx,
             'adjusted' => $approx
         ];
-        $total_seconds += $approx;
     }
-    
+    $total_seconds = $calc['total_seconds'];
+
     $student_sessions[$al['alumno_id']] = [
         'sessions' => $sessions,
         'total_seconds' => $total_seconds
     ];
+}
+
+// 4B. Calcular sesiones del Tutor asignado al grupo en Moodle
+$tutor_nombre_full = trim(($grupo['tutor_g_nom'] ?? '') . ' ' . ($grupo['tutor_g_ape'] ?? ''));
+if ($tutor_nombre_full === '') {
+    $tutor_nombre_full = trim(($grupo['tutor_af_nom'] ?? '') . ' ' . ($grupo['tutor_af_ape'] ?? ''));
+}
+$tutor_sessions = [];
+$tutor_total_seconds = 0;
+$tutor_moodle_uid = 0;
+if ($moodleConnected && $courseMoodleId > 0) {
+    try {
+        $mpdo = $moodleDb->getPDO();
+        $pref = $moodleDb->getTablePrefix();
+        $tEmails = array_values(array_filter(array_unique([trim((string)($grupo['tutor_g_email'] ?? '')), trim((string)($grupo['tutor_af_email'] ?? '')), trim((string)($grupo['email_tutor_gestion'] ?? ''))])));
+        $tUsers = array_values(array_filter(array_unique([trim((string)($grupo['tutor_g_user'] ?? '')), trim((string)($grupo['tutor_af_user'] ?? ''))])));
+        foreach ($tEmails as $em) {
+            $stM = $mpdo->prepare("SELECT id FROM {$pref}user WHERE LOWER(email) = LOWER(?) AND deleted = 0 ORDER BY id ASC LIMIT 1");
+            $stM->execute([$em]);
+            if ($fid = (int)$stM->fetchColumn()) { $tutor_moodle_uid = $fid; break; }
+        }
+        if (!$tutor_moodle_uid) {
+            foreach ($tUsers as $un) {
+                $stM = $mpdo->prepare("SELECT id FROM {$pref}user WHERE LOWER(username) = LOWER(?) AND deleted = 0 ORDER BY id ASC LIMIT 1");
+                $stM->execute([$un]);
+                if ($fid = (int)$stM->fetchColumn()) { $tutor_moodle_uid = $fid; break; }
+            }
+        }
+        if (!$tutor_moodle_uid && $tutor_nombre_full !== '') {
+            $parts = preg_split('/\s+/', $tutor_nombre_full);
+            $likeN = count($parts) >= 2 ? ('%' . $parts[0] . '%' . $parts[1] . '%') : ('%' . $tutor_nombre_full . '%');
+            $stM = $mpdo->prepare("SELECT id FROM {$pref}user WHERE deleted = 0 AND LOWER(CONCAT(firstname, ' ', lastname)) LIKE LOWER(?) ORDER BY id ASC LIMIT 1");
+            $stM->execute([$likeN]);
+            $tutor_moodle_uid = (int)$stM->fetchColumn();
+        }
+        if ($tutor_moodle_uid > 0) {
+            $tData = $moodleDb->fetchCourseEventsAndScormTime($courseMoodleId, [$tutor_moodle_uid]);
+            $evtsT = $tData['events'][$tutor_moodle_uid] ?? [];
+            $calcT = MoodleDB::calculateSessionsFromEvents($evtsT, 0, 0);
+            foreach ($calcT['sessions'] as $s) {
+                $startTs = $s['start'];
+                $tutor_sessions[] = [
+                    'date' => date('d/m/Y', $startTs),
+                    'day' => get_day_of_week_es($startTs),
+                    'start_time' => date('H:i', $startTs),
+                    'approx' => $s['duration'],
+                ];
+            }
+            $tutor_total_seconds = (int)$calcT['total_seconds'];
+        }
+    } catch (Throwable $eTutInf) {}
 }
 
 $current_page = 'grupos.php';
@@ -306,6 +326,50 @@ $current_page = 'grupos.php';
                 <h1 style="font-family: 'Outfit', sans-serif; font-size: 1.8rem; font-weight: 800; color: var(--primary-color); text-transform: uppercase; letter-spacing: 0.5px; margin: 0 0 0.5rem 0;">Grupos</h1>
                 <h2 style="font-family: 'Outfit', sans-serif; font-size: 1.3rem; font-weight: 700; color: var(--text-color); margin: 0 0 0.5rem 0;"><?= htmlspecialchars($grupo['num_accion'] . ' - ' . $grupo['curso_titulo'] . ' - G' . $grupo['numero_grupo']) ?></h2>
                 <p style="font-size: 1rem; color: var(--text-muted); font-weight: 500; margin: 0;">Informe de conexión en el Aula Virtual</p>
+            </div>
+
+            <!-- Tarjeta de Conexión del Tutor del Grupo -->
+            <div class="premium-card" style="border-left: 5px solid #4f46e5;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 1rem;">
+                    <div>
+                        <span style="font-size: 0.72rem; text-transform: uppercase; font-weight: 800; color: #4f46e5; letter-spacing: 0.05em;">Tutor / Docente del Grupo</span>
+                        <h3 style="margin: 4px 0 0 0; font-size: 1.15rem; font-weight: 800; color: #0f172a;">
+                            👨‍🏫 <?= htmlspecialchars($tutor_nombre_full ?: 'Sin tutor asignado') ?>
+                        </h3>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <span class="badge-status <?= !empty($tutor_sessions) ? 'status-online' : 'status-offline' ?>">
+                            <?= !empty($tutor_sessions) ? ('Conectado · ' . count($tutor_sessions) . ' ses. · ' . format_duration_hm($tutor_total_seconds)) : 'Sin conexiones registradas' ?>
+                        </span>
+                        <a href="pdf_logs_moodle.php?grupo_id=<?= (int)$grupo_id ?>&tutor=1" target="_blank" class="btn-back" style="background: #4f46e5; color: #fff; border-color: #4338ca;">
+                            📄 Descargar Logs Tutor (PDF)
+                        </a>
+                    </div>
+                </div>
+                <?php if (!empty($tutor_sessions)): ?>
+                    <div style="overflow-x: auto;">
+                        <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;">
+                            <thead>
+                                <tr style="background: #f8fafc; border-bottom: 1px solid #e2e8f0; text-align: left;">
+                                    <th style="padding: 8px 10px;">Fecha</th>
+                                    <th style="padding: 8px 10px;">Día</th>
+                                    <th style="padding: 8px 10px;">Hora entrada</th>
+                                    <th style="padding: 8px 10px;">Duración estimada</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($tutor_sessions as $ts): ?>
+                                    <tr style="border-bottom: 1px solid #f1f5f9;">
+                                        <td style="padding: 7px 10px; font-weight: 600;"><?= htmlspecialchars($ts['date']) ?></td>
+                                        <td style="padding: 7px 10px;"><?= htmlspecialchars($ts['day']) ?></td>
+                                        <td style="padding: 7px 10px;"><?= htmlspecialchars($ts['start_time']) ?></td>
+                                        <td style="padding: 7px 10px; font-weight: 600; color: #1d4ed8;"><?= format_duration_hm($ts['approx']) ?></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
             </div>
 
             <!-- Actions Bar -->
