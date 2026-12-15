@@ -198,39 +198,32 @@ class MoodleDB {
                     }
                 } catch (Exception $ex) {}
 
-                // 2. Tiempo de conexión por logs
+                // 2. Tiempo de conexión real (logs de Moodle + seguimiento SCORM)
                 try {
-                    $sqlLogs = "SELECT userid, timecreated 
-                                FROM {$prefix}logstore_standard_log 
-                                WHERE courseid = ? AND userid IN ($placeholders) 
-                                ORDER BY userid ASC, timecreated ASC";
-                    $stmtLogs = $this->mpdo->prepare($sqlLogs);
-                    $stmtLogs->execute($params);
-                    
-                    $userLogs = [];
-                    while ($row = $stmtLogs->fetch()) {
-                        $userLogs[$row['userid']][] = (int)$row['timecreated'];
-                    }
-
-                    foreach ($userLogs as $uid => $times) {
+                    $timeData = $this->fetchCourseEventsAndScormTime($moodleCourseId, $validUserIds);
+                    foreach ($validUserIds as $uid) {
                         if (!isset($stats[$uid])) continue;
-                        $totalSeconds = 0;
-                        $n = count($times);
-                        if ($n > 0) {
-                            $totalSeconds += 120; // 2 min cortesía
-                            for ($i = 1; $i < $n; $i++) {
-                                $diff = $times[$i] - $times[$i-1];
-                                if ($diff < 1800) {
-                                    $totalSeconds += $diff;
-                                } else {
-                                    $totalSeconds += 120;
-                                }
+                        $evts = $timeData['events'][$uid] ?? [];
+                        $scormSec = $timeData['scorm_seconds'][$uid] ?? 0;
+                        $scormLastTs = $timeData['scorm_last_ts'][$uid] ?? 0;
+                        $calc = self::calculateSessionsFromEvents($evts, $scormSec, $scormLastTs);
+                        $totalSeconds = (int)$calc['total_seconds'];
+                        $stats[$uid]['connected_seconds'] = $totalSeconds;
+
+                        // También actualizar first/last access si SCORM tiene timestamps más amplios
+                        if (!empty($evts)) {
+                            $firstTs = $evts[0]['t'];
+                            $lastTs = $evts[count($evts) - 1]['t'];
+                            $firstDt = date('Y-m-d H:i:s', $firstTs);
+                            $lastDt = date('Y-m-d H:i:s', $lastTs);
+                            if (empty($stats[$uid]['first_access']) || $firstDt < $stats[$uid]['first_access']) {
+                                $stats[$uid]['first_access'] = $firstDt;
+                            }
+                            if (empty($stats[$uid]['last_access']) || $lastDt > $stats[$uid]['last_access']) {
+                                $stats[$uid]['last_access'] = $lastDt;
                             }
                         }
-                        // Aplicar factor de ajuste (+20%) para compensar tiempos de lectura y estudio entre eventos
-                        $totalSeconds = (int)round($totalSeconds * 1.20);
-                        $stats[$uid]['connected_seconds'] = $totalSeconds;
-                        
+
                         // Calcular porcentaje de progresión basado en tiempo de conexión
                         $connectedHours = $totalSeconds / 3600;
                         $stats[$uid]['progress'] = min(100, max(0, round(($connectedHours / 60) * 100)));
@@ -239,8 +232,8 @@ class MoodleDB {
 
                 // 3. Visualización de contenidos M1, M2, M3
                 // Consultamos todos los módulos habilitados con completitud y sus nombres en Moodle
-                $sqlModules = "SELECT cm.id as coursemoduleid, cs.section as section_number, cs.name as section_name, 
-                                     COALESCE(a.name, p.name, r.name, q.name, f.name, b.name, s.name, 'Actividad') as name,
+                $sqlModules = "SELECT cm.id as coursemoduleid, m.name as modname, cs.section as section_number, cs.name as section_name, 
+                                     COALESCE(a.name, p.name, r.name, q.name, f.name, b.name, s.name, u.name, 'Actividad') as name,
                                      cmc.userid, cmc.completionstate
                               FROM {$prefix}course_modules cm
                               JOIN {$prefix}course_sections cs ON cm.section = cs.id
@@ -252,8 +245,9 @@ class MoodleDB {
                               LEFT JOIN {$prefix}forum f ON m.name = 'forum' AND cm.instance = f.id
                               LEFT JOIN {$prefix}book b ON m.name = 'book' AND cm.instance = b.id
                               LEFT JOIN {$prefix}scorm s ON m.name = 'scorm' AND cm.instance = s.id
+                              LEFT JOIN {$prefix}url u ON m.name = 'url' AND cm.instance = u.id
                               LEFT JOIN {$prefix}course_modules_completion cmc ON cmc.coursemoduleid = cm.id AND cmc.userid IN ($placeholders)
-                              WHERE cm.course = ?";
+                              WHERE cm.course = ? AND cm.deletioninprogress = 0 AND cm.completion > 0";
                 
                 $stmtMod = $this->mpdo->prepare($sqlModules);
                 $stmtMod->execute(array_merge($validUserIds, [$moodleCourseId]));
@@ -262,6 +256,7 @@ class MoodleDB {
                 $userCompletedCounts = [];
                 $totalTrackedModules = 0;
                 $moduleIdsSeen = [];
+                $contentModTypes = ['scorm', 'page', 'resource', 'book', 'lesson', 'assign'];
 
                 // Analizar nombres de módulos para asociar M1, M2, M3 y calcular el % de avance
                 foreach ($moduleRows as $row) {
@@ -274,12 +269,18 @@ class MoodleDB {
                     $uid = (int)($row['userid'] ?? 0);
                     if (!$uid || !isset($stats[$uid])) continue;
 
-                    $secNum = (int)($row['section_number'] ?? 0);
+                    $modType = strtolower($row['modname'] ?? '');
                     $name = mb_strtolower($row['name'] ?? '', 'UTF-8');
                     $sectionName = mb_strtolower($row['section_name'] ?? '', 'UTF-8');
                     $combinedName = $name . ' ' . $sectionName;
                     
                     // Normalizar quitando acentos y caracteres especiales
+                    $normalizedName = strtr($name, [
+                        'á'=>'a', 'é'=>'e', 'í'=>'i', 'ó'=>'o', 'ú'=>'u', 'ü'=>'u', 'ñ'=>'n',
+                        'à'=>'a', 'è'=>'e', 'ì'=>'i', 'ò'=>'o', 'ù'=>'u'
+                    ]);
+                    $cleanActivityName = preg_replace('/[^a-z0-9]/', '', $normalizedName);
+
                     $normalized = strtr($combinedName, [
                         'á'=>'a', 'é'=>'e', 'í'=>'i', 'ó'=>'o', 'ú'=>'u', 'ü'=>'u', 'ñ'=>'n',
                         'à'=>'a', 'è'=>'e', 'ì'=>'i', 'ò'=>'o', 'ù'=>'u'
@@ -292,33 +293,39 @@ class MoodleDB {
                     if ($completed) {
                         $userCompletedCounts[$uid] = ($userCompletedCounts[$uid] ?? 0) + 1;
 
-                        // Buscar E1 (Evaluación inicial)
-                        if (strpos($cleanName, 'inicial') !== false || strpos($cleanName, 'ev0') !== false || strpos($cleanName, 'evaluacioninicial') !== false || strpos($cleanName, 'evaluacion1') !== false || strpos($cleanName, 'e1') !== false || strpos($cleanName, 'diagnost') !== false || strpos($cleanName, 'conocimiento') !== false || strpos($cleanName, 'previa') !== false || strpos($cleanName, 'previo') !== false || strpos($cleanName, 'nivel') !== false) {
-                            $stats[$uid]['e1_completed'] = 1;
-                        }
-                        // Buscar E2 (Evaluación intermedia)
-                        if (strpos($cleanName, 'intermedia') !== false || strpos($cleanName, 'ev1') !== false || strpos($cleanName, 'evaluacionintermedia') !== false || strpos($cleanName, 'evaluacion2') !== false || strpos($cleanName, 'e2') !== false || strpos($cleanName, 'parcial') !== false) {
-                            $stats[$uid]['e2_completed'] = 1;
-                        }
-                        // Buscar E3 (Evaluación final)
-                        if (strpos($cleanName, 'final') !== false || strpos($cleanName, 'ev2') !== false || strpos($cleanName, 'evaluacionfinal') !== false || strpos($cleanName, 'evaluacion3') !== false || strpos($cleanName, 'e3') !== false || strpos($cleanName, 'examen') !== false) {
-                            $stats[$uid]['e3_completed'] = 1;
+                        // Evaluaciones solo sobre cuestionarios/tareas (nunca sobre foros ni URLs de bienvenida)
+                        if ($modType === 'quiz' || $modType === 'assign') {
+                            // Buscar E1 (Evaluación inicial)
+                            if (strpos($cleanName, 'inicial') !== false || strpos($cleanName, 'ev0') !== false || strpos($cleanName, 'evaluacioninicial') !== false || strpos($cleanName, 'evaluacion1') !== false || strpos($cleanName, 'e1') !== false || strpos($cleanName, 'diagnost') !== false || strpos($cleanName, 'conocimiento') !== false || strpos($cleanName, 'previa') !== false || strpos($cleanName, 'previo') !== false || strpos($cleanName, 'nivel') !== false) {
+                                $stats[$uid]['e1_completed'] = 1;
+                            }
+                            // Buscar E2 (Evaluación intermedia)
+                            if (strpos($cleanName, 'intermedia') !== false || strpos($cleanName, 'ev1') !== false || strpos($cleanName, 'evaluacionintermedia') !== false || strpos($cleanName, 'evaluacion2') !== false || strpos($cleanName, 'e2') !== false || strpos($cleanName, 'parcial') !== false) {
+                                $stats[$uid]['e2_completed'] = 1;
+                            }
+                            // Buscar E3 (Evaluación final)
+                            if (strpos($cleanName, 'final') !== false || strpos($cleanName, 'ev2') !== false || strpos($cleanName, 'evaluacionfinal') !== false || strpos($cleanName, 'evaluacion3') !== false || strpos($cleanName, 'e3') !== false || strpos($cleanName, 'examen') !== false) {
+                                $stats[$uid]['e3_completed'] = 1;
+                            }
                         }
 
-                        // Buscar M1, Módulo 1, Tema 1, Unidad 1, U1
-                        if (strpos($cleanName, 'unidad1') !== false || strpos($cleanName, 'modulo1') !== false || strpos($cleanName, 'tema1') !== false || strpos($cleanName, 'tema2') !== false || strpos($cleanName, 'm1') !== false || strpos($cleanName, 'u1') !== false || $secNum == 1 || $secNum == 2) {
-                            $stats[$uid]['m1_completed'] = 1;
-                        }
-                        // Buscar M2, Módulo 2, Tema 2, Tema 3, Tema 4, Unidad 2, U2, M12, M1Y2
-                        if (strpos($cleanName, 'unidad2') !== false || strpos($cleanName, 'modulo2') !== false || strpos($cleanName, 'tema3') !== false || strpos($cleanName, 'tema4') !== false || strpos($cleanName, 'm2') !== false || strpos($cleanName, 'u2') !== false || strpos($cleanName, 'm12') !== false || strpos($cleanName, 'm1y2') !== false || strpos($cleanName, 'u12') !== false || strpos($cleanName, 'u1y2') !== false || strpos($cleanName, 'intermedia') !== false || ($secNum >= 3 && $secNum <= 5)) {
-                            $stats[$uid]['m2_completed'] = 1;
-                            $stats[$uid]['m1_completed'] = 1;
-                        }
-                        // Buscar M3, Módulo 3, Tema 5, Tema 6, Tema 7, Tema 8, Unidad 3, U3
-                        if (strpos($cleanName, 'unidad3') !== false || strpos($cleanName, 'modulo3') !== false || strpos($cleanName, 'tema5') !== false || strpos($cleanName, 'tema6') !== false || strpos($cleanName, 'm3') !== false || strpos($cleanName, 'u3') !== false || strpos($cleanName, 'final') !== false || $secNum >= 6) {
-                            $stats[$uid]['m3_completed'] = 1;
-                            $stats[$uid]['m2_completed'] = 1;
-                            $stats[$uid]['m1_completed'] = 1;
+                        // Contenidos M1, M2, M3: SOLO sobre módulos de contenido real (SCORM, páginas, recursos, libros, lecciones)
+                        if (in_array($modType, $contentModTypes, true)) {
+                            // Buscar M1, Módulo 1, Tema 1, Unidad 1, U1
+                            if (strpos($cleanActivityName, 'unidad1') !== false || strpos($cleanActivityName, 'modulo1') !== false || strpos($cleanActivityName, 'tema1') !== false || strpos($cleanActivityName, 'm1') !== false || strpos($cleanActivityName, 'u1') !== false) {
+                                $stats[$uid]['m1_completed'] = 1;
+                            }
+                            // Buscar M2, Módulo 2, Tema 2, Unidad 2, U2, M12, M1Y2
+                            if (strpos($cleanActivityName, 'unidad2') !== false || strpos($cleanActivityName, 'modulo2') !== false || strpos($cleanActivityName, 'tema2') !== false || strpos($cleanActivityName, 'm2') !== false || strpos($cleanActivityName, 'u2') !== false || strpos($cleanActivityName, 'm12') !== false || strpos($cleanActivityName, 'm1y2') !== false || strpos($cleanActivityName, 'u12') !== false || strpos($cleanActivityName, 'u1y2') !== false) {
+                                $stats[$uid]['m2_completed'] = 1;
+                                $stats[$uid]['m1_completed'] = 1;
+                            }
+                            // Buscar M3, Módulo 3, Tema 3+, Unidad 3+, U3
+                            if (strpos($cleanActivityName, 'unidad3') !== false || strpos($cleanActivityName, 'modulo3') !== false || strpos($cleanActivityName, 'tema3') !== false || strpos($cleanActivityName, 'tema4') !== false || strpos($cleanActivityName, 'tema5') !== false || strpos($cleanActivityName, 'tema6') !== false || strpos($cleanActivityName, 'm3') !== false || strpos($cleanActivityName, 'u3') !== false) {
+                                $stats[$uid]['m3_completed'] = 1;
+                                $stats[$uid]['m2_completed'] = 1;
+                                $stats[$uid]['m1_completed'] = 1;
+                            }
                         }
                     }
                 }
@@ -475,8 +482,8 @@ class MoodleDB {
                             $maxGrad = $quizReverseMap[$quizId]['max_grade'];
                             $rawGrade = (float)$row['grade'];
 
-                            // Escalar la nota a base 10 de forma segura (redondear siempre hacia abajo)
-                            $scaledGrade = ($maxGrad > 0) ? floor(($rawGrade / $maxGrad) * 10) : floor($rawGrade);
+                            // Escalar la nota a base 10 y redondear con 1 decimal
+                            $scaledGrade = ($maxGrad > 0) ? round(($rawGrade / $maxGrad) * 10, 1) : round($rawGrade, 1);
                             $scaledGrade = min(10.0, max(0.0, $scaledGrade));
 
                             $stats[$uid][$key . '_completed'] = 1;
@@ -500,7 +507,7 @@ class MoodleDB {
                                 $key = $quizReverseMap[$quizId]['key'];
                                 $maxGrad = $quizReverseMap[$quizId]['max_grade'];
                                 $rawGrade = (float)($row['sumgrades'] ?? 0);
-                                $scaledGrade = ($maxGrad > 0) ? floor(($rawGrade / $maxGrad) * 10) : 10;
+                                $scaledGrade = ($maxGrad > 0) ? round(($rawGrade / $maxGrad) * 10, 1) : 10.0;
                                 $scaledGrade = min(10.0, max(0.0, $scaledGrade));
 
                                 $stats[$uid][$key . '_completed'] = 1;
@@ -525,7 +532,7 @@ class MoodleDB {
                         if (!isset($stats[$uid])) continue;
                         $finalgrade = (float)$row['finalgrade'];
                         $grademax = (float)($row['grademax'] > 0 ? $row['grademax'] : 10);
-                        $scaled = min(10.0, max(0.0, floor(($finalgrade / $grademax) * 10)));
+                        $scaled = min(10.0, max(0.0, round(($finalgrade / $grademax) * 10, 1)));
                         
                         $itemName = mb_strtolower($row['itemname'] ?? '', 'UTF-8');
                         $normalized = strtr($itemName, [
@@ -564,7 +571,7 @@ class MoodleDB {
                         $student['e3_grade'] = 10;
                     }
 
-                    // Inferencia de módulos visualizados M1, M2, M3 a partir de cuestionarios realizados
+                    // Inferencia de módulos visualizados M1, M2, M3 a partir de cuestionarios de evaluación (E2/E3; nunca desde E1 Inicial)
                     if (!empty($student['e3_completed'])) {
                         $student['m1_completed'] = 1;
                         $student['m2_completed'] = 1;
@@ -574,8 +581,7 @@ class MoodleDB {
                         $student['m1_completed'] = 1;
                         $student['m2_completed'] = 1;
                         if ($student['progress'] < 50) $student['progress'] = 50;
-                    } elseif (!empty($student['e1_completed']) || !empty($student['m1_completed'])) {
-                        $student['m1_completed'] = 1;
+                    } elseif (!empty($student['m1_completed'])) {
                         if ($student['progress'] < 25) $student['progress'] = 25;
                     }
 
@@ -590,7 +596,7 @@ class MoodleDB {
 
                     if (!empty($eval_grades)) {
                         $media = array_sum($eval_grades) / count($eval_grades);
-                        $student['final_grade'] = floor($media);
+                        $student['final_grade'] = round($media, 1);
 
                         // Determinar la aptitud
                         $required_completed = true;
@@ -761,6 +767,212 @@ class MoodleDB {
         }
 
         return $result;
+    }
+
+    /**
+     * Convierte una duración SCORM 1.2 (HHHH:MM:SS.ss) o SCORM 2004 (ISO-8601 PT#H#M#S) a segundos.
+     */
+    public static function parseScormDuration($val) {
+        $val = trim((string)$val);
+        if ($val === '') return 0;
+        if (preg_match('/^(\d+):(\d{2}):(\d{2})(?:\.(\d+))?$/', $val, $m)) {
+            return ((int)$m[1] * 3600) + ((int)$m[2] * 60) + (int)$m[3];
+        }
+        if (preg_match('/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/i', $val, $m)) {
+            $d = (int)($m[1] ?? 0);
+            $h = (int)($m[2] ?? 0);
+            $min = (int)($m[3] ?? 0);
+            $sec = (int)round((float)($m[4] ?? 0));
+            return ($d * 86400) + ($h * 3600) + ($min * 60) + $sec;
+        }
+        return 0;
+    }
+
+    /**
+     * Obtiene eventos de logstore_standard_log (con componente) y registros de tiempo/actividad SCORM
+     * (scorm_scoes_track) para un curso y conjunto de usuarios de Moodle.
+     */
+    public function fetchCourseEventsAndScormTime($moodleCourseId, array $validUserIds) {
+        $eventsByUser = [];
+        $scormSecondsByUser = [];
+        $scormLastTsByUser = [];
+
+        if (!$this->isConnected() || empty($validUserIds) || !$moodleCourseId) {
+            return ['events' => $eventsByUser, 'scorm_seconds' => $scormSecondsByUser, 'scorm_last_ts' => $scormLastTsByUser];
+        }
+
+        $prefix = defined('MOODLE_DB_PREFIX') ? MOODLE_DB_PREFIX : 'avefp_';
+        $placeholders = implode(',', array_fill(0, count($validUserIds), '?'));
+        $params = array_merge([(int)$moodleCourseId], $validUserIds);
+
+        // 1. Eventos estándar de Moodle con su componente
+        try {
+            $sqlLogs = "SELECT userid, timecreated, component 
+                        FROM {$prefix}logstore_standard_log 
+                        WHERE courseid = ? AND userid IN ($placeholders) 
+                        ORDER BY userid ASC, timecreated ASC";
+            $stmtLogs = $this->mpdo->prepare($sqlLogs);
+            $stmtLogs->execute($params);
+            while ($row = $stmtLogs->fetch(PDO::FETCH_ASSOC)) {
+                $uid = (int)$row['userid'];
+                $eventsByUser[$uid][] = [
+                    't' => (int)$row['timecreated'],
+                    'c' => (string)($row['component'] ?? '')
+                ];
+            }
+        } catch (Exception $ex) {}
+
+        // 2. Actividad y tiempo real acumulado dentro de paquetes SCORM (scorm_scoes_track)
+        try {
+            $sqlScorm = "SELECT st.userid, st.scormid, st.scoid, st.attempt, st.element, st.value, st.timemodified
+                         FROM {$prefix}scorm_scoes_track st
+                         JOIN {$prefix}scorm s ON st.scormid = s.id
+                         WHERE s.course = ? AND st.userid IN ($placeholders)
+                           AND st.element IN (
+                               'cmi.core.total_time', 'cmi.total_time',
+                               'cmi.core.session_time', 'cmi.session_time',
+                               'cmi.core.lesson_status', 'cmi.completion_status',
+                               'cmi.core.lesson_location', 'cmi.location',
+                               'cmi.suspend_data', 'cmi.core.score.raw', 'cmi.score.raw',
+                               'x.start.time'
+                           )";
+            $stmtScorm = $this->mpdo->prepare($sqlScorm);
+            $stmtScorm->execute($params);
+            while ($row = $stmtScorm->fetch(PDO::FETCH_ASSOC)) {
+                $uid = (int)$row['userid'];
+                $tm = (int)$row['timemodified'];
+                if ($tm > 0) {
+                    $eventsByUser[$uid][] = ['t' => $tm, 'c' => 'mod_scorm'];
+                    if (!isset($scormLastTsByUser[$uid]) || $tm > $scormLastTsByUser[$uid]) {
+                        $scormLastTsByUser[$uid] = $tm;
+                    }
+                }
+                if ($row['element'] === 'x.start.time' && is_numeric($row['value']) && (int)$row['value'] > 1000000000) {
+                    $eventsByUser[$uid][] = ['t' => (int)$row['value'], 'c' => 'mod_scorm'];
+                }
+                if ($row['element'] === 'cmi.core.total_time' || $row['element'] === 'cmi.total_time') {
+                    $sec = self::parseScormDuration($row['value']);
+                    if ($sec > 0) {
+                        // cmi.core.total_time es acumulativo entre todas las sesiones del SCO (no una sola sesión)
+                        $scormSecondsByUser[$uid] = ($scormSecondsByUser[$uid] ?? 0) + min($sec, 1800000);
+                    }
+                }
+            }
+        } catch (Exception $ex) {}
+
+        // Ordenar eventos cronológicamente por usuario
+        foreach ($eventsByUser as $uid => &$evts) {
+            usort($evts, function($a, $b) {
+                return $a['t'] <=> $b['t'];
+            });
+        }
+        unset($evts);
+
+        return [
+            'events' => $eventsByUser,
+            'scorm_seconds' => $scormSecondsByUser,
+            'scorm_last_ts' => $scormLastTsByUser
+        ];
+    }
+
+    /**
+     * Calcula sesiones y tiempo total de conexión combinando eventos de Moodle y seguimiento SCORM.
+     * - En actividades SCORM (mod_scorm): permite pausas entre eventos de hasta 6 horas (21600s),
+     *   ya que el estudio dentro del reproductor HTML5/SCORM no genera clics intermedios en Moodle.
+     * - En cuestionarios/lecturas (quiz, resource, book, page, lesson, assign): hasta 2 horas (7200s).
+     * - En navegación general del curso: umbral estándar de 30 minutos (1800s).
+     * - Si el tiempo real registrado por SCORM (cmi.core.total_time) supera al de la línea temporal
+     *   (por ejemplo, cuando el alumno cierra la pestaña sin volver al curso), se consolida la diferencia.
+     */
+    public static function calculateSessionsFromEvents(array $events, $scormTotalSeconds = 0, $scormLastTs = 0) {
+        $sessions = [];
+        $timelineSeconds = 0;
+
+        if (!empty($events)) {
+            usort($events, function($a, $b) {
+                return $a['t'] <=> $b['t'];
+            });
+
+            $studyComponents = [
+                'mod_quiz' => true, 'mod_resource' => true, 'mod_book' => true,
+                'mod_page' => true, 'mod_lesson' => true, 'mod_assign' => true,
+                'mod_url' => true, 'mod_folder' => true
+            ];
+
+            $currentStart = $events[0]['t'];
+            $currentLast = $events[0]['t'];
+            $prevComp = $events[0]['c'] ?? '';
+            $n = count($events);
+
+            for ($i = 1; $i < $n; $i++) {
+                $currTs = $events[$i]['t'];
+                $currComp = $events[$i]['c'] ?? '';
+                $diff = $currTs - $currentLast;
+
+                if ($diff <= 0) {
+                    if ($currComp === 'mod_scorm') {
+                        $prevComp = 'mod_scorm';
+                    }
+                    continue;
+                }
+
+                if ($prevComp === 'mod_scorm' || $currComp === 'mod_scorm') {
+                    $maxGap = 21600; // 6 horas para estudio continuo dentro de paquetes SCORM
+                } elseif (isset($studyComponents[$prevComp]) || isset($studyComponents[$currComp])) {
+                    $maxGap = 7200; // 2 horas para cuestionarios o lectura de temarios/PDF
+                } else {
+                    $maxGap = 1800; // 30 minutos para navegación general
+                }
+
+                if ($diff <= $maxGap) {
+                    $currentLast = $currTs;
+                } else {
+                    $dur = ($currentLast - $currentStart) + 120; // 2 min de cortesía al cerrar sesión
+                    $sessions[] = [
+                        'start' => $currentStart,
+                        'end' => $currentLast,
+                        'duration' => $dur
+                    ];
+                    $timelineSeconds += $dur;
+                    $currentStart = $currTs;
+                    $currentLast = $currTs;
+                }
+                $prevComp = $currComp;
+            }
+
+            $dur = ($currentLast - $currentStart) + 120;
+            $sessions[] = [
+                'start' => $currentStart,
+                'end' => $currentLast,
+                'duration' => $dur
+            ];
+            $timelineSeconds += $dur;
+        }
+
+        $scormTotalSeconds = (int)$scormTotalSeconds;
+        $finalTotal = $timelineSeconds;
+
+        // Si SCORM registró tiempo de estudio adicional no reflejado en eventos de salida del log
+        if ($scormTotalSeconds > $timelineSeconds) {
+            $extra = $scormTotalSeconds - $timelineSeconds;
+            if ($extra >= 60) {
+                $refTs = $scormLastTs > 0 ? $scormLastTs : (!empty($events) ? $events[count($events) - 1]['t'] : time());
+                $sessions[] = [
+                    'start' => max(0, $refTs - $extra),
+                    'end' => $refTs,
+                    'duration' => $extra,
+                    'is_scorm_extra' => true
+                ];
+            }
+            $finalTotal = $scormTotalSeconds;
+        }
+
+        return [
+            'sessions' => $sessions,
+            'total_seconds' => $finalTotal,
+            'timeline_seconds' => $timelineSeconds,
+            'scorm_seconds' => $scormTotalSeconds
+        ];
     }
 }
 ?>

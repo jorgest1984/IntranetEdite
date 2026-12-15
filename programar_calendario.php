@@ -2,7 +2,10 @@
 // programar_calendario.php — Programador de Calendario de Acciones Formativas y Grupos
 require_once 'includes/auth.php';
 require_once 'includes/MixtaHelper.php';
-require_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_ADMINISTRATIVO, ROLE_PRACTICAS]);
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_ADMINISTRATIVO, ROLE_PRACTICAS])) {
+    header("Location: home.php");
+    exit();
+}
 
 // Auto-creación segura de tabla calendario_sesiones y columnas de formación mixta
 MixtaHelper::ensureSchema($pdo);
