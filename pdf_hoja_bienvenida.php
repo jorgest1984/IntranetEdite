@@ -17,6 +17,45 @@ if (!$accion_id) {
     die("Se requiere el ID de la acción formativa.");
 }
 
+$exact_match = !empty($_GET['exact_match']) || !empty($moodle_bypass_auth);
+$preview_staff = !empty($_GET['preview_staff']);
+
+if ($preview_staff) {
+    $stmtPrev = $pdo->prepare("
+        SELECT 
+            0 as id,
+            g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.fecha_25, 
+            g.horario_desde, g.horario_hasta, g.horario_info, g.horas_tutorias_programadas,
+            af.num_accion, af.titulo as curso_titulo, af.objetivos, af.contenidos, af.modalidad,
+            COALESCE(NULLIF(g.expediente, ''), conv.codigo_expediente) as codigo_expediente,
+            conv.texto_resolucion,
+            u_tutor.email as tutor_email,
+            c_sede.nombre as sede_nombre, c_sede.direccion as sede_direccion, c_sede.provincia as sede_provincia, c_sede.cp as sede_cp
+        FROM acciones_formativas af
+        LEFT JOIN grupos g ON g.accion_id = af.id
+        LEFT JOIN planes p ON af.plan_id = p.id
+        LEFT JOIN convocatorias conv ON p.convocatoria_id = conv.id
+        LEFT JOIN usuarios u_tutor ON g.tutor_id = u_tutor.id
+        LEFT JOIN centros c_sede ON g.sede_id = c_sede.id
+        WHERE af.id = ?
+        ORDER BY g.id DESC LIMIT 1
+    ");
+    $stmtPrev->execute([$accion_id]);
+    $rowPrev = $stmtPrev->fetch(PDO::FETCH_ASSOC);
+    $alumnos = [];
+    if ($rowPrev) {
+        $prevName = trim($_GET['preview_name'] ?? 'Vista Previa Tutor');
+        $rowPrev['nombre'] = $prevName . ' (Vista Previa Tutor)';
+        $rowPrev['primer_apellido'] = '';
+        $rowPrev['segundo_apellido'] = '';
+        $rowPrev['dni'] = 'VISTA PREVIA';
+        $rowPrev['email'] = trim($_GET['preview_email'] ?? '');
+        $rowPrev['plat_usuario'] = 'usuario_alumno';
+        $rowPrev['plat_clave'] = 'clave_alumno';
+        $alumnos = [$rowPrev];
+    }
+} else {
+
 $query = "
     SELECT 
         a.id, a.nombre, a.primer_apellido, a.segundo_apellido, a.dni, a.email,
@@ -36,15 +75,24 @@ $query = "
     LEFT JOIN convocatorias conv ON p.convocatoria_id = conv.id
     LEFT JOIN usuarios u_tutor ON g.tutor_id = u_tutor.id
     LEFT JOIN centros c_sede ON g.sede_id = c_sede.id
-    WHERE (af.id = ? OR g.accion_id = ? OR g.id = ? OR af.id_plataforma = ?) AND (m.estado IS NULL OR (m.estado != 'Baja' AND m.estado != 'Cancelada'))
 ";
-$params = [$accion_id, $accion_id, $accion_id, $accion_id];
 
-if ($alumno_id > 0) {
-    $query .= " AND (a.id = ? OR a.moodle_user_id = ? OR m.id = ?)";
-    $params[] = $alumno_id;
-    $params[] = $alumno_id;
-    $params[] = $alumno_id;
+if ($exact_match) {
+    $query .= " WHERE af.id = ? AND (m.estado IS NULL OR (m.estado != 'Baja' AND m.estado != 'Cancelada'))";
+    $params = [$accion_id];
+    if ($alumno_id > 0) {
+        $query .= " AND a.id = ?";
+        $params[] = $alumno_id;
+    }
+} else {
+    $query .= " WHERE (af.id = ? OR g.accion_id = ? OR g.id = ? OR af.id_plataforma = ?) AND (m.estado IS NULL OR (m.estado != 'Baja' AND m.estado != 'Cancelada'))";
+    $params = [$accion_id, $accion_id, $accion_id, $accion_id];
+    if ($alumno_id > 0) {
+        $query .= " AND (a.id = ? OR a.moodle_user_id = ? OR m.id = ?)";
+        $params[] = $alumno_id;
+        $params[] = $alumno_id;
+        $params[] = $alumno_id;
+    }
 }
 
 $query .= " ORDER BY a.primer_apellido, a.segundo_apellido, a.nombre ASC";
@@ -57,7 +105,7 @@ try {
     die("SQL ERROR: " . $e->getMessage());
 }
 
-if (empty($alumnos) && $alumno_id > 0) {
+if (!$exact_match && empty($alumnos) && $alumno_id > 0) {
     // FALLBACK 1: Obtener por matrícula del alumno o por alumno directo
     $fallback_query = "
         SELECT 
@@ -86,7 +134,7 @@ if (empty($alumnos) && $alumno_id > 0) {
     $alumnos = $stmtFallback->fetchAll();
 }
 
-if (empty($alumnos) && $accion_id > 0) {
+if (!$exact_match && empty($alumnos) && $accion_id > 0) {
     // FALLBACK 2 GENERAL: Obtener todos los alumnos matriculados en esta Acción Formativa
     $fallback_af_query = "
         SELECT 
@@ -115,6 +163,7 @@ if (empty($alumnos) && $accion_id > 0) {
     $stmtFallbackAf->execute([$accion_id, $accion_id, $accion_id, $accion_id]);
     $alumnos = $stmtFallbackAf->fetchAll();
 }
+} // end if ($preview_staff) else
 
 if (empty($alumnos)) {
     die("No se encontraron alumnos matriculados ni se pudo generar la vista previa.");
