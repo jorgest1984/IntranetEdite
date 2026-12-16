@@ -2,6 +2,7 @@
 // moodle_informes.php
 require_once 'includes/auth.php';
 require_once 'includes/config.php';
+require_once 'includes/MoodleCourseResolver.php';
 
 // Verificamos si el usuario tiene acceso (Tutor o superior)
 if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_FORMADOR])) {
@@ -9,10 +10,7 @@ if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_FORM
     exit();
 }
 
-$cursoid = isset($_GET['cursoid']) ? (int)$_GET['cursoid'] : (isset($_GET['id']) ? (int)$_GET['id'] : 0);
-$grupo_id_param = isset($_GET['grupo_id']) && is_numeric($_GET['grupo_id']) ? (int)$_GET['grupo_id'] : 0;
-$grupo_num_param = isset($_GET['grupo']) ? trim((string)$_GET['grupo']) : (isset($_GET['g']) ? trim((string)$_GET['g']) : (isset($_GET['numero_grupo']) ? trim((string)$_GET['numero_grupo']) : ''));
-$accion_id = isset($_GET['accion_id']) ? (int)$_GET['accion_id'] : (isset($_GET['af_id']) ? (int)$_GET['af_id'] : 0);
+$cursoid = isset($_GET['cursoid']) ? (int)$_GET['cursoid'] : (isset($_GET['moodle_id']) ? (int)$_GET['moodle_id'] : (isset($_GET['id']) ? (int)$_GET['id'] : 0));
 
 $grupo = null;
 $todos_grupos = [];
@@ -31,101 +29,15 @@ $baseSelectGrupo = "
     LEFT JOIN usuarios ut ON COALESCE(g.tutor_id, af.tutor1_id) = ut.id
 ";
 
-// 1. Si viene grupo_id explícito (ID primario de tabla grupos, ej: ?grupo_id=16)
-if ($grupo_id_param > 0) {
-    $stmtG = $pdo->prepare($baseSelectGrupo . " WHERE g.id = ?");
-    $stmtG->execute([$grupo_id_param]);
-    $cand = $stmtG->fetch(PDO::FETCH_ASSOC);
-
-    if ($cand) {
-        $coincideContexto = true;
-        if ($accion_id > 0 && (int)$cand['accion_id'] !== $accion_id) {
-            $coincideContexto = false;
-        }
-        if ($coincideContexto && $cursoid > 0) {
-            $moodleMatches = [
-                (int)($cand['moodle_id'] ?? 0),
-                (int)($cand['id_plataforma'] ?? 0),
-                (int)($cand['grupo_id_plataforma'] ?? 0),
-                (int)($cand['grupo_codigo_plat'] ?? 0)
-            ];
-            if (!in_array($cursoid, $moodleMatches, true)) {
-                $coincideContexto = false;
-            }
-        }
-        if ($coincideContexto) {
-            $grupo = $cand;
-        } elseif ($grupo_num_param === '') {
-            // Si grupo_id no pertenecía al cursoid/accion_id pedido, tratarlo como posible número de grupo
-            $grupo_num_param = (string)$grupo_id_param;
-        }
-    }
-}
-
-// 2. Si viene cursoid de Moodle + número de grupo (ej: ?cursoid=43&grupo=1 o ?cursoid=43&g=1)
-if (!$grupo && $cursoid > 0 && $grupo_num_param !== '') {
-    $numLimpio = ltrim(strtoupper($grupo_num_param), 'G');
-    $stmtG = $pdo->prepare($baseSelectGrupo . "
-        WHERE (c.moodle_id = ? OR af.id_plataforma = ? OR g.id_plataforma = ? OR g.codigo_plat = ?)
-          AND (g.numero_grupo = ? OR g.numero_grupo = ? OR g.numero_grupo = ?)
-        ORDER BY g.id DESC
-        LIMIT 1
-    ");
-    $stmtG->execute([$cursoid, $cursoid, $cursoid, $cursoid, $grupo_num_param, $numLimpio, 'G' . $numLimpio]);
-    $grupo = $stmtG->fetch(PDO::FETCH_ASSOC);
-}
-
-// 3. Si viene accion_id + número de grupo
-if (!$grupo && $accion_id > 0 && $grupo_num_param !== '') {
-    $numLimpio = ltrim(strtoupper($grupo_num_param), 'G');
-    $stmtG = $pdo->prepare($baseSelectGrupo . "
-        WHERE af.id = ?
-          AND (g.numero_grupo = ? OR g.numero_grupo = ? OR g.numero_grupo = ?)
-        ORDER BY g.id DESC
-        LIMIT 1
-    ");
-    $stmtG->execute([$accion_id, $grupo_num_param, $numLimpio, 'G' . $numLimpio]);
-    $grupo = $stmtG->fetch(PDO::FETCH_ASSOC);
-}
-
-// 4. Si no hay grupo pero hay cursoid de Moodle, priorizar el grupo 1 (o primero disponible) de ese curso
-if (!$grupo && $cursoid > 0) {
-    $stmtG = $pdo->prepare($baseSelectGrupo . "
-        WHERE c.moodle_id = ? 
-           OR af.id_plataforma = ? 
-           OR g.id_plataforma = ? 
-           OR g.codigo_plat = ?
-        ORDER BY (CASE WHEN g.numero_grupo = '1' OR g.numero_grupo = 'G1' THEN 0 ELSE 1 END) ASC, CAST(g.numero_grupo AS UNSIGNED) ASC, g.id ASC
-    ");
-    $stmtG->execute([$cursoid, $cursoid, $cursoid, $cursoid]);
-    $grupos_encontrados = $stmtG->fetchAll(PDO::FETCH_ASSOC);
-    if (!empty($grupos_encontrados)) {
-        $grupo = $grupos_encontrados[0];
-    }
-}
-
-// 5. Si no hay grupo pero hay accion_id de la Intranet, priorizar el grupo 1
-if (!$grupo && $accion_id > 0) {
-    $stmtG = $pdo->prepare($baseSelectGrupo . "
-        WHERE af.id = ?
-        ORDER BY (CASE WHEN g.numero_grupo = '1' OR g.numero_grupo = 'G1' THEN 0 ELSE 1 END) ASC, CAST(g.numero_grupo AS UNSIGNED) ASC, g.id ASC
-    ");
-    $stmtG->execute([$accion_id]);
-    $grupos_encontrados = $stmtG->fetchAll(PDO::FETCH_ASSOC);
-    if (!empty($grupos_encontrados)) {
-        $grupo = $grupos_encontrados[0];
-    }
-}
-
-// 6. Último recurso: si solo vino ?grupo=N o ?g=N sin cursoid ni accion_id
-if (!$grupo && $cursoid === 0 && $accion_id === 0 && $grupo_num_param !== '' && is_numeric($grupo_num_param)) {
-    $stmtG = $pdo->prepare($baseSelectGrupo . " WHERE g.id = ?");
-    $stmtG->execute([(int)$grupo_num_param]);
-    $grupo = $stmtG->fetch(PDO::FETCH_ASSOC);
+$resolved = MoodleCourseResolver::resolveFromRequest($pdo, $_GET);
+if (!empty($resolved['grupo'])) {
+    $stFullG = $pdo->prepare($baseSelectGrupo . " WHERE g.id = ? LIMIT 1");
+    $stFullG->execute([(int)$resolved['grupo']['id']]);
+    $grupo = $stFullG->fetch(PDO::FETCH_ASSOC) ?: null;
 }
 
 if (!$grupo) {
-    $error = "No se ha encontrado un grupo o acción formativa vinculada en la Intranet.";
+    $error = !empty($resolved['error']) ? $resolved['error'] : "No se ha encontrado un grupo o acción formativa vinculada en la Intranet.";
 } else {
     $current_accion_id = (int)$grupo['accion_id'];
     $current_grupo_id = (int)$grupo['grupo_id'];
