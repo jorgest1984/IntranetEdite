@@ -986,7 +986,7 @@ $ccaa = [
                     ];
                     try {
                         $stTInfo = $pdo->prepare("
-                            SELECT COALESCE(NULLIF(g.id_plataforma, 0), NULLIF(g.codigo_plat, 0), NULLIF(af.id_plataforma, 0), NULLIF(c.moodle_id, 0), 0) as cmid,
+                            SELECT COALESCE(NULLIF(af.id_plataforma, 0), NULLIF(c.moodle_id, 0), NULLIF(g.codigo_plat, 0), 0) as cmid,
                                    u1.nombre as g_nom, u1.apellidos as g_ape, u1.email as g_email, u1.username as g_user,
                                    u2.nombre as af_nom, u2.apellidos as af_ape, u2.email as af_email, u2.username as af_user,
                                    af.email_tutor_gestion

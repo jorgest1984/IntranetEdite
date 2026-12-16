@@ -19,7 +19,7 @@ if (!$grupo_id) {
 
 // 1. Obtener datos del grupo y su curso
 $stmt = $pdo->prepare("SELECT g.*, af.num_accion, COALESCE(NULLIF(TRIM(af.titulo), ''), c.nombre_largo) as curso_titulo,
-                              COALESCE(NULLIF(g.id_plataforma, 0), NULLIF(g.codigo_plat, 0), NULLIF(af.id_plataforma, 0), NULLIF(c.moodle_id, 0), 0) as course_moodle_id,
+                              COALESCE(NULLIF(af.id_plataforma, 0), NULLIF(c.moodle_id, 0), NULLIF(g.codigo_plat, 0), 0) as course_moodle_id,
                               u1.nombre as tutor_g_nom, u1.apellidos as tutor_g_ape, u1.email as tutor_g_email, u1.username as tutor_g_user,
                               u2.nombre as tutor_af_nom, u2.apellidos as tutor_af_ape, u2.email as tutor_af_email, u2.username as tutor_af_user,
                               af.email_tutor_gestion

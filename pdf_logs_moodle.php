@@ -26,7 +26,7 @@ if (!$userid && $alumno_id) {
 
 if (!$courseid && $grupo_id) {
     $stmtG = $pdo->prepare("
-        SELECT COALESCE(NULLIF(g.id_plataforma, 0), NULLIF(g.codigo_plat, 0), NULLIF(af.id_plataforma, 0), NULLIF(c.moodle_id, 0), 0)
+        SELECT COALESCE(NULLIF(af.id_plataforma, 0), NULLIF(c.moodle_id, 0), NULLIF(g.codigo_plat, 0), 0)
         FROM grupos g
         JOIN acciones_formativas af ON g.accion_id = af.id
         LEFT JOIN cursos c ON af.curso_id = c.id
@@ -93,36 +93,47 @@ if (!$userid && $is_tutor_mode) {
         }
     }
 
-    // 1. Buscar en Moodle por email exacto
+    // Recoger TODOS los candidatos en Moodle (email, username, nombre) y elegir el que tenga más logs en este curso
+    $candidateIds = [];
     foreach (array_unique($tutorEmails) as $em) {
-        $stM = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE LOWER(email) = LOWER(?) AND deleted = 0 ORDER BY id ASC LIMIT 1");
+        $stM = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE LOWER(email) = LOWER(?) AND deleted = 0");
         $stM->execute([$em]);
-        $foundId = (int)$stM->fetchColumn();
-        if ($foundId > 0) { $userid = $foundId; break; }
+        foreach ($stM->fetchAll(PDO::FETCH_COLUMN) as $fid) { $candidateIds[(int)$fid] = true; }
     }
-    // 2. Buscar en Moodle por username exacto
-    if (!$userid) {
-        foreach (array_unique($tutorUsernames) as $un) {
-            $stM = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE LOWER(username) = LOWER(?) AND deleted = 0 ORDER BY id ASC LIMIT 1");
-            $stM->execute([$un]);
-            $foundId = (int)$stM->fetchColumn();
-            if ($foundId > 0) { $userid = $foundId; break; }
+    foreach (array_unique($tutorUsernames) as $un) {
+        $stM = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE LOWER(username) = LOWER(?) AND deleted = 0");
+        $stM->execute([$un]);
+        foreach ($stM->fetchAll(PDO::FETCH_COLUMN) as $fid) { $candidateIds[(int)$fid] = true; }
+    }
+    foreach (array_unique($tutorFullNames) as $fn) {
+        $parts = preg_split('/\s+/', trim($fn));
+        if (count($parts) >= 2) {
+            $stM = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE deleted = 0 AND LOWER(CONCAT(firstname, ' ', lastname)) LIKE LOWER(?)");
+            $stM->execute(['%' . $parts[0] . '%' . $parts[1] . '%']);
+            foreach ($stM->fetchAll(PDO::FETCH_COLUMN) as $fid) { $candidateIds[(int)$fid] = true; }
         }
+        $stM = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE deleted = 0 AND LOWER(CONCAT(firstname, ' ', lastname)) LIKE LOWER(?)");
+        $stM->execute(['%' . $fn . '%']);
+        foreach ($stM->fetchAll(PDO::FETCH_COLUMN) as $fid) { $candidateIds[(int)$fid] = true; }
     }
-    // 3. Buscar en Moodle por nombre y apellidos
-    if (!$userid) {
-        foreach (array_unique($tutorFullNames) as $fn) {
-            $parts = preg_split('/\s+/', trim($fn));
-            if (count($parts) >= 2) {
-                $stM = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE deleted = 0 AND LOWER(CONCAT(firstname, ' ', lastname)) LIKE LOWER(?) ORDER BY id ASC LIMIT 1");
-                $stM->execute(['%' . $parts[0] . '%' . $parts[1] . '%']);
-                $foundId = (int)$stM->fetchColumn();
-                if ($foundId > 0) { $userid = $foundId; break; }
-            }
-            $stM = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE deleted = 0 AND LOWER(CONCAT(firstname, ' ', lastname)) LIKE LOWER(?) ORDER BY id ASC LIMIT 1");
-            $stM->execute(['%' . $fn . '%']);
-            $foundId = (int)$stM->fetchColumn();
-            if ($foundId > 0) { $userid = $foundId; break; }
+
+    $candList = array_keys($candidateIds);
+    if (!empty($candList)) {
+        if ($courseid > 0 && count($candList) > 1) {
+            $ph = implode(',', array_fill(0, count($candList), '?'));
+            $stBest = $mpdo->prepare("
+                SELECT userid, COUNT(*) as cnt
+                FROM {$prefix}logstore_standard_log
+                WHERE courseid = ? AND userid IN ($ph)
+                GROUP BY userid
+                ORDER BY cnt DESC
+                LIMIT 1
+            ");
+            $stBest->execute(array_merge([$courseid], $candList));
+            $bestUid = (int)$stBest->fetchColumn();
+            $userid = $bestUid > 0 ? $bestUid : $candList[0];
+        } else {
+            $userid = $candList[0];
         }
     }
 }
