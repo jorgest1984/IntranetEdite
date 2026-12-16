@@ -304,21 +304,37 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action_quick_create_en
         // 1. Comprobar si ya existe el alumno por DNI
         $stmtCheck = $pdo->prepare("SELECT * FROM alumnos WHERE REPLACE(REPLACE(REPLACE(dni, ' ', ''), '-', ''), '.', '') = ? LIMIT 1");
         $stmtCheck->execute([$dni]);
-        $existing = $stmtCheck->fetch();
+        $existing = $stmtCheck->fetch(PDO::FETCH_ASSOC);
 
         // 2. Si no se encontró por DNI y hay email, comprobar si ya existe por email
         if (!$existing && !empty($email)) {
             $stmtCheckEmail = $pdo->prepare("SELECT * FROM alumnos WHERE LOWER(TRIM(email)) = LOWER(?) LIMIT 1");
             $stmtCheckEmail->execute([$email]);
-            $existing = $stmtCheckEmail->fetch();
+            $existingByEmail = $stmtCheckEmail->fetch(PDO::FETCH_ASSOC);
+
+            if ($existingByEmail) {
+                $exDniRaw = strtoupper(trim((string)($existingByEmail['dni'] ?? '')));
+                $exDniClean = str_replace([' ', '-', '.'], '', $exDniRaw);
+                $esDniProvisional = ($exDniClean === '' || strpos($exDniRaw, 'M-') === 0);
+
+                if ($esDniProvisional || $exDniClean === $dni) {
+                    // Es la misma persona (ficha provisional sin DNI real): se reutiliza y completa el DNI
+                    $existing = $existingByEmail;
+                } else {
+                    // Conflicto real: el email pertenece a OTRA persona con DNI distinto -> NO pisar ni duplicar
+                    $exNombre = trim(($existingByEmail['nombre'] ?? '') . ' ' . ($existingByEmail['primer_apellido'] ?? '') . ' ' . ($existingByEmail['segundo_apellido'] ?? ''));
+                    throw new Exception("Conflicto de email: el correo '{$email}' ya pertenece a otro alumno ({$exNombre}, DNI {$existingByEmail['dni']}). No se ha modificado ni duplicado ese alumno. Revisa el email introducido o corrige la ficha existente.");
+                }
+            }
         }
 
         if ($existing) {
             $alumno_id = (int)$existing['id'];
-            // Actualizar campos que puedan estar incompletos o provisionales (ej: DNI tipo M-1056)
+            // Actualizar únicamente campos vacíos o DNI provisional (ej: M-1056), NUNCA sobrescribir un DNI real distinto
             $updates = [];
             $updateParams = [];
-            if (!empty($dni) && ($existing['dni'] !== $dni)) {
+            $exDniRaw = strtoupper(trim((string)($existing['dni'] ?? '')));
+            if (!empty($dni) && ($exDniRaw === '' || strpos($exDniRaw, 'M-') === 0)) {
                 $updates[] = "dni = ?";
                 $updateParams[] = $dni;
             }
@@ -347,18 +363,19 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action_quick_create_en
                 $pdo->prepare("UPDATE alumnos SET " . implode(", ", $updates) . " WHERE id = ?")->execute($updateParams);
             }
         } else {
-            // Insertar nuevo alumno con captura de duplicados por seguridad
+            // Insertar nuevo alumno con control estricto de conflictos (nunca secuestrar otro alumno)
             try {
                 $stmtIns = $pdo->prepare("INSERT INTO alumnos (nombre, primer_apellido, segundo_apellido, dni, email, telefono) VALUES (?, ?, ?, ?, ?, ?)");
                 $stmtIns->execute([$nombre, $primer_apellido, $segundo_apellido, $dni, $email, $telefono]);
                 $alumno_id = (int)$pdo->lastInsertId();
             } catch (PDOException $insEx) {
                 if ($insEx->getCode() == 23000 || strpos($insEx->getMessage(), '1062') !== false) {
-                    $stmtRecup = $pdo->prepare("SELECT id FROM alumnos WHERE LOWER(TRIM(email)) = LOWER(?) OR REPLACE(REPLACE(REPLACE(dni, ' ', ''), '-', ''), '.', '') = ? LIMIT 1");
-                    $stmtRecup->execute([$email, $dni]);
-                    $alumno_id = (int)$stmtRecup->fetchColumn();
+                    // Comprobar si la colisión fue por el mismo DNI o por un email duplicado de otra persona
+                    $stmtRecDni = $pdo->prepare("SELECT id FROM alumnos WHERE REPLACE(REPLACE(REPLACE(dni, ' ', ''), '-', ''), '.', '') = ? LIMIT 1");
+                    $stmtRecDni->execute([$dni]);
+                    $alumno_id = (int)$stmtRecDni->fetchColumn();
                     if (!$alumno_id) {
-                        throw $insEx;
+                        throw new Exception("No se pudo crear el alumno porque el email '{$email}' o el DNI '{$dni}' ya existe asignado a otro alumno en la base de datos.");
                     }
                 } else {
                     throw $insEx;
@@ -378,16 +395,27 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action_quick_create_en
         if ($alumno_id > 0) {
             $target_grupo_id = !empty($_POST['target_grupo_id']) ? (int)$_POST['target_grupo_id'] : null;
             if ($target_grupo_id) {
+                // Evitar duplicar matrícula del mismo alumno en el mismo grupo
+                $stmtDupMat = $pdo->prepare("SELECT id FROM matriculas WHERE alumno_id = ? AND grupo_id = ? LIMIT 1");
+                $stmtDupMat->execute([$alumno_id, $target_grupo_id]);
+                if ($stmtDupMat->fetchColumn()) {
+                    throw new Exception("Este alumno (DNI {$dni}) ya está matriculado en este grupo. No se ha creado ningún duplicado.");
+                }
                 $checkHours = validate_plan_hours_limit($pdo, $alumno_id, $target_grupo_id);
                 if (!$checkHours['allowed']) {
                     throw new Exception($checkHours['message']);
                 }
-                $stmtMat = $pdo->prepare("INSERT IGNORE INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) VALUES (?, ?, ?, ?, 'Inscrito', CURDATE())");
+                $stmtMat = $pdo->prepare("INSERT INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) VALUES (?, ?, ?, ?, 'Inscrito', CURDATE())");
                 $stmtMat->execute([$alumno_id, $af_id, $target_grupo_id, $accion['plan_id']]);
                 header("Location: gestion_matriculas.php?af_id=$af_id&grupo_id=$target_grupo_id&success=1");
             } else {
+                $stmtDupPend = $pdo->prepare("SELECT id FROM matriculas WHERE alumno_id = ? AND accion_id = ? AND grupo_id IS NULL LIMIT 1");
+                $stmtDupPend->execute([$alumno_id, $af_id]);
+                if ($stmtDupPend->fetchColumn()) {
+                    throw new Exception("Este alumno (DNI {$dni}) ya está inscrito en la lista de pendientes de esta acción formativa.");
+                }
                 // Inscribir en la Acción Formativa sin grupo (Pendiente de confirmar documentación)
-                $stmtMat = $pdo->prepare("INSERT IGNORE INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) VALUES (?, ?, NULL, ?, 'Inscrito', CURDATE())");
+                $stmtMat = $pdo->prepare("INSERT INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) VALUES (?, ?, NULL, ?, 'Inscrito', CURDATE())");
                 $stmtMat->execute([$alumno_id, $af_id, $accion['plan_id']]);
                 header("Location: gestion_matriculas.php?af_id=$af_id&view=pendientes&success_pending=1");
             }
@@ -421,16 +449,26 @@ if (isset($_POST['add_alumno_id']) || !empty($_POST['student_search_text'])) {
         if ($alumno_id) {
             $target_grupo_id = !empty($_POST['target_grupo_id']) ? (int)$_POST['target_grupo_id'] : null;
             if ($target_grupo_id) {
+                $stmtDupMat = $pdo->prepare("SELECT id FROM matriculas WHERE alumno_id = ? AND grupo_id = ? LIMIT 1");
+                $stmtDupMat->execute([$alumno_id, $target_grupo_id]);
+                if ($stmtDupMat->fetchColumn()) {
+                    throw new Exception("Este alumno ya está matriculado en este grupo.");
+                }
                 $checkHours = validate_plan_hours_limit($pdo, $alumno_id, $target_grupo_id);
                 if (!$checkHours['allowed']) {
                     throw new Exception($checkHours['message']);
                 }
-                $stmt = $pdo->prepare("INSERT IGNORE INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) 
+                $stmt = $pdo->prepare("INSERT INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) 
                                        VALUES (?, ?, ?, ?, 'Inscrito', CURDATE())");
                 $stmt->execute([$alumno_id, $af_id, $target_grupo_id, $accion['plan_id']]);
                 header("Location: gestion_matriculas.php?af_id=$af_id&grupo_id=$target_grupo_id&success=1");
             } else {
-                $stmt = $pdo->prepare("INSERT IGNORE INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) 
+                $stmtDupPend = $pdo->prepare("SELECT id FROM matriculas WHERE alumno_id = ? AND accion_id = ? AND grupo_id IS NULL LIMIT 1");
+                $stmtDupPend->execute([$alumno_id, $af_id]);
+                if ($stmtDupPend->fetchColumn()) {
+                    throw new Exception("Este alumno ya está en la lista de pendientes de esta acción formativa.");
+                }
+                $stmt = $pdo->prepare("INSERT INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) 
                                        VALUES (?, ?, NULL, ?, 'Inscrito', CURDATE())");
                 $stmt->execute([$alumno_id, $af_id, $accion['plan_id']]);
                 header("Location: gestion_matriculas.php?af_id=$af_id&view=pendientes&success_pending=1");
