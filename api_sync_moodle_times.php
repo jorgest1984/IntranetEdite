@@ -12,11 +12,19 @@ if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_PRACTICAS])) {
     exit();
 }
 
-// 2. Verificar CSRF token
-$csrf_token = $_GET['csrf_token'] ?? '';
-if (empty($csrf_token) || !isset($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $csrf_token)) {
-    echo json_encode(['success' => false, 'error' => 'Petición no autorizada: Token CSRF no válido.']);
-    exit();
+// 2. Verificar CSRF token (o petición AJAX same-origin autenticada del mismo host)
+$csrf_token = $_GET['csrf_token'] ?? ($_POST['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
+$csrf_ok = (!empty($csrf_token) && !empty($_SESSION['csrf_token']) && hash_equals($_SESSION['csrf_token'], $csrf_token));
+if (!$csrf_ok) {
+    $host = strtolower((string)($_SERVER['HTTP_HOST'] ?? ''));
+    $refHost = strtolower((string)parse_url((string)($_SERVER['HTTP_REFERER'] ?? ''), PHP_URL_HOST));
+    $origHost = strtolower((string)parse_url((string)($_SERVER['HTTP_ORIGIN'] ?? ''), PHP_URL_HOST));
+    $hostNoPort = explode(':', $host)[0];
+    $sameOrigin = ($hostNoPort !== '' && ($refHost === $hostNoPort || $origHost === $hostNoPort));
+    if (!$sameOrigin) {
+        echo json_encode(['success' => false, 'error' => 'Petición no autorizada: Token CSRF no válido. Recarga la página e inténtalo de nuevo.']);
+        exit();
+    }
 }
 
 $af_id = isset($_GET['id']) ? (int)$_GET['id'] : 0;

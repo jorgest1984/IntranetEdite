@@ -2925,9 +2925,15 @@ try {
             if (msgDiv) msgDiv.innerHTML = connectingMsg;
             if (msgDivTop) msgDivTop.innerHTML = connectingMsg;
             
-            const csrf = '<?= $_SESSION['csrf_token'] ?? '' ?>';
+            const csrf = '<?= htmlspecialchars($_SESSION['csrf_token'] ?? '', ENT_QUOTES) ?>';
             
-            fetch(`api_sync_moodle_times.php?id=${actionId}&grupo_id=${grupoId}&csrf_token=${csrf}`)
+            fetch(`api_sync_moodle_times.php?id=${actionId}&grupo_id=${grupoId}&csrf_token=${encodeURIComponent(csrf)}`, {
+                credentials: 'same-origin',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-CSRF-Token': csrf
+                }
+            })
                 .then(response => response.json())
                 .then(data => {
                     icons.forEach(i => i.classList.remove('spinning'));
