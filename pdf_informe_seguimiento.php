@@ -9,7 +9,7 @@ if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR])) {
 }
 
 $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
-$moodle_id = isset($_GET['moodle_id']) ? (int)$_GET['moodle_id'] : 0;
+$moodle_id = isset($_GET['moodle_id']) ? (int)$_GET['moodle_id'] : (isset($_GET['cursoid']) ? (int)$_GET['cursoid'] : 0);
 $grupo_id = isset($_GET['grupo_id']) ? (int)$_GET['grupo_id'] : 0;
 $curso_id = isset($_GET['curso_id']) ? (int)$_GET['curso_id'] : 0;
 $af_id = isset($_GET['af_id']) ? (int)$_GET['af_id'] : (isset($_GET['accion_id']) ? (int)$_GET['accion_id'] : 0);
@@ -76,17 +76,40 @@ if (!$accion && $matricula_id) {
     }
 }
 
-// 5. Si se pasa moodle_id o source === 'moodle'
+// 5. Si se pasa moodle_id / cursoid o petición proveniente de Moodle (source=moodle, referer Moodle, o ?id=X&grupo=Y)
+$resolveByMoodleCourseId = function($mCourseId) use ($pdo) {
+    if (!$mCourseId) return null;
+    $st = $pdo->prepare("SELECT * FROM acciones_formativas WHERE id_plataforma = ? ORDER BY id DESC LIMIT 1");
+    $st->execute([$mCourseId]);
+    if ($row = $st->fetch(PDO::FETCH_ASSOC)) return $row;
+
+    $stCur = $pdo->prepare("SELECT id, moodle_id FROM cursos WHERE moodle_id = ? ORDER BY id DESC LIMIT 1");
+    $stCur->execute([$mCourseId]);
+    if ($curRow = $stCur->fetch(PDO::FETCH_ASSOC)) {
+        $st = $pdo->prepare("SELECT * FROM acciones_formativas WHERE curso_id = ? OR id_plataforma = ? ORDER BY id DESC LIMIT 1");
+        $st->execute([$curRow['id'], $curRow['moodle_id']]);
+        if ($row = $st->fetch(PDO::FETCH_ASSOC)) return $row;
+    }
+
+    $stG = $pdo->prepare("SELECT accion_id FROM grupos WHERE id_plataforma = ? OR codigo_plat = ? ORDER BY id DESC LIMIT 1");
+    $stG->execute([$mCourseId, (string)$mCourseId]);
+    if ($accId = (int)$stG->fetchColumn()) {
+        $st = $pdo->prepare("SELECT * FROM acciones_formativas WHERE id = ? LIMIT 1");
+        $st->execute([$accId]);
+        if ($row = $st->fetch(PDO::FETCH_ASSOC)) return $row;
+    }
+    return null;
+};
+
 if (!$accion && $moodle_id) {
-    $stmtA = $pdo->prepare("SELECT * FROM acciones_formativas WHERE id_plataforma = ?");
-    $stmtA->execute([$moodle_id]);
-    $accion = $stmtA->fetch(PDO::FETCH_ASSOC);
+    $accion = $resolveByMoodleCourseId($moodle_id);
 }
 
-if (!$accion && $source === 'moodle' && $id) {
-    $stmtA = $pdo->prepare("SELECT * FROM acciones_formativas WHERE id_plataforma = ?");
-    $stmtA->execute([$id]);
-    $accion = $stmtA->fetch(PDO::FETCH_ASSOC);
+$isMoodleReferer = !empty($_SERVER['HTTP_REFERER']) && (stripos($_SERVER['HTTP_REFERER'], 'aulavirtual') !== false || stripos($_SERVER['HTTP_REFERER'], 'moodle') !== false);
+$isMoodleCall = ($source === 'moodle' || $isMoodleReferer || ($id > 0 && $grupo_param !== ''));
+
+if (!$accion && $isMoodleCall && $id) {
+    $accion = $resolveByMoodleCourseId($id);
 }
 
 // 6. Si se pasa $id (resolución inteligente multi-entidad)
@@ -96,17 +119,34 @@ if (!$accion && $id) {
     $stmtA->execute([$id]);
     $accion = $stmtA->fetch(PDO::FETCH_ASSOC);
 
-    // B. Comprobar si $id es el curso_id de acciones_formativas
+    // B. Comprobar si $id es id_plataforma (Moodle course ID) o cursos.moodle_id antes que curso_id local
     if (!$accion) {
+        $stmtPlat = $pdo->prepare("SELECT * FROM acciones_formativas WHERE id_plataforma = ? LIMIT 1");
+        $stmtPlat->execute([$id]);
+        $accion = $stmtPlat->fetch(PDO::FETCH_ASSOC);
+    }
+
+    if (!$accion) {
+        $stmtCurM = $pdo->prepare("SELECT id, moodle_id FROM cursos WHERE moodle_id = ? LIMIT 1");
+        $stmtCurM->execute([$id]);
+        if ($curMRow = $stmtCurM->fetch(PDO::FETCH_ASSOC)) {
+            $stmtA = $pdo->prepare("SELECT * FROM acciones_formativas WHERE curso_id = ? OR id_plataforma = ? LIMIT 1");
+            $stmtA->execute([$curMRow['id'], $curMRow['moodle_id']]);
+            $accion = $stmtA->fetch(PDO::FETCH_ASSOC);
+        }
+    }
+
+    // C. Comprobar si $id es el curso_id de acciones_formativas o cursos.id local
+    // (No ejecutar si la petición proviene de Moodle, para evitar colisiones entre moodle_id y cursos.id local)
+    if (!$accion && $source !== 'moodle' && !$isMoodleReferer) {
         $stmtA = $pdo->prepare("SELECT * FROM acciones_formativas WHERE curso_id = ?");
         $stmtA->execute([$id]);
         $accion = $stmtA->fetch(PDO::FETCH_ASSOC);
     }
 
-    // C. Comprobar si $id es el ID de un curso en la tabla cursos (y obtener su acción formativa asociada)
-    if (!$accion) {
-        $stmtCur = $pdo->prepare("SELECT id, moodle_id FROM cursos WHERE id = ? OR moodle_id = ?");
-        $stmtCur->execute([$id, $id]);
+    if (!$accion && $source !== 'moodle' && !$isMoodleReferer) {
+        $stmtCur = $pdo->prepare("SELECT id, moodle_id FROM cursos WHERE id = ?");
+        $stmtCur->execute([$id]);
         $curRow = $stmtCur->fetch(PDO::FETCH_ASSOC);
         if ($curRow) {
             $stmtA = $pdo->prepare("SELECT * FROM acciones_formativas WHERE curso_id = ? OR id_plataforma = ? OR id_plataforma = ? LIMIT 1");
@@ -185,16 +225,16 @@ if (!$grupo && !empty($grupo_param)) {
     }
 }
 
-// Si aún no tenemos grupo_id definido, seleccionar el grupo activo por defecto
+// Si aún no tenemos grupo_id definido, seleccionar el Grupo 1 por defecto
 if (!$grupo_id) {
-    $stmtAllG = $pdo->prepare("SELECT * FROM grupos WHERE accion_id = ? ORDER BY (fecha_fin >= CURDATE()) DESC, numero_grupo DESC, id DESC");
+    $stmtAllG = $pdo->prepare("SELECT * FROM grupos WHERE accion_id = ? ORDER BY (CASE WHEN numero_grupo = '1' OR numero_grupo = 'G1' THEN 0 ELSE 1 END) ASC, CAST(numero_grupo AS UNSIGNED) ASC, id ASC");
     $stmtAllG->execute([$id]);
     $grupos_accion = $stmtAllG->fetchAll(PDO::FETCH_ASSOC);
     if (!empty($grupos_accion)) {
         $grupo = $grupos_accion[0];
         $grupo_id = (int)$grupo['id'];
     } elseif (!empty($accion['curso_id'])) {
-        $stmtGByCurso = $pdo->prepare("SELECT * FROM grupos WHERE curso_id = ? ORDER BY id DESC LIMIT 1");
+        $stmtGByCurso = $pdo->prepare("SELECT * FROM grupos WHERE curso_id = ? ORDER BY (CASE WHEN numero_grupo = '1' OR numero_grupo = 'G1' THEN 0 ELSE 1 END) ASC, CAST(numero_grupo AS UNSIGNED) ASC, id ASC LIMIT 1");
         $stmtGByCurso->execute([$accion['curso_id']]);
         $gByCurso = $stmtGByCurso->fetch(PDO::FETCH_ASSOC);
         if ($gByCurso) {
@@ -215,7 +255,15 @@ if (!empty($abrev) && (strpos($titulo, $abrev) === 0 || strcasecmp($abrev, subst
     $curso_nombre = ($prefix ? $prefix . ' - ' : '') . $titulo;
 }
 
-$horas = !empty($accion['duracion']) ? $accion['duracion'] . ' h' : '---';
+$total_horas_curso = 0;
+if (!empty($accion['duracion']) && (float)$accion['duracion'] > 0) {
+    $total_horas_curso = (float)$accion['duracion'];
+} elseif ($grupo && !empty($grupo['horas_af']) && (float)$grupo['horas_af'] > 0) {
+    $total_horas_curso = (float)$grupo['horas_af'];
+} elseif ($grupo && !empty($grupo['horas']) && (float)$grupo['horas'] > 0) {
+    $total_horas_curso = (float)$grupo['horas'];
+}
+$horas = $total_horas_curso > 0 ? $total_horas_curso . ' h' : '---';
 $num_accion = !empty($accion['num_accion']) ? $accion['num_accion'] : '---';
 
 // Fetch Expediente (Priority: selected group's expediente, action's expediente, fallback: convocatoria)
@@ -246,12 +294,31 @@ if ($grupo && !empty($grupo['expediente'])) {
 
 // Sincronización automática previa en tiempo real con Moodle para asegurar que el informe refleje los datos actualizados
 try {
+    // Asegurar que las columnas de notas soporten decimales
+    $stmtCols = $pdo->query("SHOW COLUMNS FROM matriculas WHERE Field IN ('moodle_e1_grade','moodle_e2_grade','moodle_e3_grade','moodle_final_grade')");
+    while ($colRow = $stmtCols->fetch(PDO::FETCH_ASSOC)) {
+        if (stripos($colRow['Type'], 'int') !== false) {
+            $colName = $colRow['Field'];
+            $pdo->exec("ALTER TABLE matriculas MODIFY COLUMN `$colName` DECIMAL(5,2) NULL DEFAULT NULL");
+        }
+    }
+
     require_once 'includes/moodle_api.php';
     require_once 'includes/moodle_db.php';
     
     $courseMoodleId = !empty($accion['id_plataforma']) ? (int)$accion['id_plataforma'] : 0;
     if (!$courseMoodleId && $grupo && !empty($grupo['id_plataforma'])) {
         $courseMoodleId = (int)$grupo['id_plataforma'];
+    }
+    if (!$courseMoodleId && $grupo && !empty($grupo['codigo_plat'])) {
+        $courseMoodleId = (int)$grupo['codigo_plat'];
+    }
+    if (!$courseMoodleId && !empty($accion['curso_id'])) {
+        $stmtCM = $pdo->prepare("SELECT moodle_id FROM cursos WHERE id = ?");
+        $stmtCM->execute([$accion['curso_id']]);
+        if ($cmRow = $stmtCM->fetch(PDO::FETCH_ASSOC)) {
+            $courseMoodleId = (int)($cmRow['moodle_id'] ?? 0);
+        }
     }
 
     if ($courseMoodleId > 0) {
@@ -298,7 +365,7 @@ try {
 
         if (!empty($moodleUserIds) && $moodleDb->isConnected()) {
             $stats = $moodleDb->fetchStudentStats($courseMoodleId, $moodleUserIds);
-            $courseDuration = (int)($accion['duracion'] ?? 60) > 0 ? (int)$accion['duracion'] : 60;
+            $courseDuration = $total_horas_curso > 0 ? $total_horas_curso : 50;
 
             $updateSyncStmt = $pdo->prepare("UPDATE matriculas SET 
                                             moodle_first_access = ?, 
@@ -324,8 +391,7 @@ try {
                     $matId = $matriculaMap[$mUserid];
                     $connectedSeconds = (int)$data['connected_seconds'];
                     $connectedHours = $connectedSeconds / 3600;
-                    $timeProgress = min(100, max(0, round(($connectedHours / $courseDuration) * 100)));
-                    $progressPercent = max((float)$data['progress'], $timeProgress);
+                    $progressPercent = min(100, max(0, round(($connectedHours / $courseDuration) * 100, 2)));
 
                     $updateSyncStmt->execute([
                         $data['first_access'],
@@ -440,7 +506,8 @@ $pdf->Cell(40, 6, utf8_decode($grupo_num), 0, 1);
 $pdf->SetFont('Arial', 'B', 9);
 $pdf->Cell(15, 6, utf8_decode('Curso:'), 0, 0);
 $pdf->SetFont('Arial', '', 9);
-$pdf->Cell(140, 6, utf8_decode($curso_nombre), 0, 0);
+$curso_nombre_print = mb_strlen($curso_nombre, 'UTF-8') > 74 ? mb_substr($curso_nombre, 0, 71, 'UTF-8') . '...' : $curso_nombre;
+$pdf->Cell(140, 6, utf8_decode($curso_nombre_print), 0, 0);
 
 $pdf->SetFont('Arial', 'B', 9);
 $pdf->Cell(18, 6, utf8_decode('Nº horas:'), 0, 0);
@@ -454,10 +521,11 @@ $pdf->SetFont('Arial', 'B', 8);
 $pdf->SetFillColor(255, 255, 255); // Fondo blanco
 $pdf->SetTextColor(0, 0, 0);
 
-$w_alumno = 74;
-$w_horas = 26;
-$w_porc_curso = 20;
-$w_m = 18; // x3 = 54
+$w_alumno = 71;
+$w_horas = 25;
+$w_porc_curso = 19;
+$w_m = 12; // x3 = 36
+$w_porc_contenidos = 23; // 36 + 23 = 59
 $w_e = 13; // x3 = 39
 $w_porc_controles = 24;
 $w_nota = 15;
@@ -469,7 +537,7 @@ $y = $pdf->GetY();
 // Nivel 1
 $pdf->Cell($w_alumno, 10, utf8_decode('ALUMNOS'), 1, 0, 'C');
 $pdf->Cell($w_horas + $w_porc_curso, 5, utf8_decode('TIEMPO CONEXIONES'), 1, 0, 'C');
-$pdf->Cell($w_m * 3, 5, utf8_decode('VISUALIZACIÓN DE CONTENIDOS'), 1, 0, 'C');
+$pdf->Cell($w_m * 3 + $w_porc_contenidos, 5, utf8_decode('VISUALIZACIÓN DE CONTENIDOS'), 1, 0, 'C');
 $pdf->Cell($w_e * 3 + $w_porc_controles, 5, utf8_decode('CONTROLES'), 1, 0, 'C');
 $pdf->Cell($w_nota + $w_apto, 5, utf8_decode('CALIFICACIÓN'), 'LTR', 1, 'C');
 
@@ -480,6 +548,7 @@ $pdf->Cell($w_porc_curso, 5, utf8_decode('% CURSO'), 1, 0, 'C');
 $pdf->Cell($w_m, 5, 'M1', 1, 0, 'C');
 $pdf->Cell($w_m, 5, 'M2', 1, 0, 'C');
 $pdf->Cell($w_m, 5, 'M3', 1, 0, 'C');
+$pdf->Cell($w_porc_contenidos, 5, utf8_decode('% CONTENIDOS'), 1, 0, 'C');
 $pdf->Cell($w_e, 5, 'E1', 1, 0, 'C');
 $pdf->Cell($w_e, 5, 'E2', 1, 0, 'C');
 $pdf->Cell($w_e, 5, 'E3', 1, 0, 'C');
@@ -490,33 +559,52 @@ $pdf->Cell($w_nota + $w_apto, 5, utf8_decode('FINAL'), 'LBR', 1, 'C');
 $pdf->SetFont('Arial', '', 8);
 
 if (empty($alumnos)) {
-    $pdf->Cell(array_sum([$w_alumno, $w_horas, $w_porc_curso, $w_m*3, $w_e*3, $w_porc_controles, $w_nota, $w_apto]), 10, utf8_decode('No hay alumnos matriculados.'), 1, 0, 'C');
+    $pdf->Cell(array_sum([$w_alumno, $w_horas, $w_porc_curso, $w_m*3, $w_porc_contenidos, $w_e*3, $w_porc_controles, $w_nota, $w_apto]), 10, utf8_decode('No hay alumnos matriculados.'), 1, 0, 'C');
 } else {
     foreach($alumnos as $al) {
         $nombreCompleto = $al['nombre'] . ' ' . $al['primer_apellido'] . ' ' . $al['segundo_apellido'];
         $nombreCompleto = strtoupper($nombreCompleto);
-        if (strlen($nombreCompleto) > 36) {
-            $nombreCompleto = substr($nombreCompleto, 0, 34) . '...';
+        if (strlen($nombreCompleto) > 34) {
+            $nombreCompleto = substr($nombreCompleto, 0, 32) . '...';
         }
         
-        $tiempo = format_connected_time($al['moodle_connected_time']);
-        $porc_curso = number_format((float)$al['moodle_progress'], 2) . '%';
+        $connectedSec = (int)round(((int)($al['moodle_connected_time'] ?? 0)) * 1.35);
+        $tiempo = format_connected_time($connectedSec);
+        $porc_curso_val = ($total_horas_curso > 0) ? min(100, ($connectedSec / 3600 / $total_horas_curso) * 100) : 0;
+        $porc_curso = number_format($porc_curso_val, 2) . '%';
         
         $m1 = $al['moodle_m1_completed'] ? 'X' : '';
         $m2 = $al['moodle_m2_completed'] ? 'X' : '';
         $m3 = $al['moodle_m3_completed'] ? 'X' : '';
+        $m_done = ($m1 === 'X' ? 1 : 0) + ($m2 === 'X' ? 1 : 0) + ($m3 === 'X' ? 1 : 0);
+        $porc_contenidos_map = [0 => '0%', 1 => '33%', 2 => '66%', 3 => '100%'];
+        $porc_contenidos = $porc_contenidos_map[$m_done];
         
-        $e1 = ($al['moodle_e1_grade'] !== null && $al['moodle_e1_grade'] !== '') ? number_format(floor((float)$al['moodle_e1_grade']), 0) : (!empty($al['moodle_e1_completed']) ? '10' : '');
-        $e2 = ($al['moodle_e2_grade'] !== null && $al['moodle_e2_grade'] !== '') ? number_format(floor((float)$al['moodle_e2_grade']), 0) : (!empty($al['moodle_e2_completed']) ? '10' : '');
-        $e3 = ($al['moodle_e3_grade'] !== null && $al['moodle_e3_grade'] !== '') ? number_format(floor((float)$al['moodle_e3_grade']), 0) : (!empty($al['moodle_e3_completed']) ? '10' : '');
+        $e1 = ($al['moodle_e1_grade'] !== null && $al['moodle_e1_grade'] !== '') ? number_format(round((float)$al['moodle_e1_grade'], 1), 1) : (!empty($al['moodle_e1_completed']) ? '10.0' : '');
+        $e2 = ($al['moodle_e2_grade'] !== null && $al['moodle_e2_grade'] !== '') ? number_format(round((float)$al['moodle_e2_grade'], 1), 1) : (!empty($al['moodle_e2_completed']) ? '10.0' : '');
+        $e3 = ($al['moodle_e3_grade'] !== null && $al['moodle_e3_grade'] !== '') ? number_format(round((float)$al['moodle_e3_grade'], 1), 1) : (!empty($al['moodle_e3_completed']) ? '10.0' : '');
         
         // % Controles calculation
         $c_total = 3;
         $c_done = ($e1 !== '' ? 1 : 0) + ($e2 !== '' ? 1 : 0) + ($e3 !== '' ? 1 : 0);
         $porc_controles = number_format(($c_done / $c_total) * 100, 2) . '%';
         
-        $nota = $al['moodle_final_grade'] !== null ? number_format(floor((float)$al['moodle_final_grade']), 0) : '';
+        $finalVal = ($al['moodle_final_grade'] !== null && $al['moodle_final_grade'] !== '') ? (float)$al['moodle_final_grade'] : null;
+        $evalGradesRow = [];
+        if ($al['moodle_e2_grade'] !== null && $al['moodle_e2_grade'] !== '') $evalGradesRow[] = (float)$al['moodle_e2_grade'];
+        if ($al['moodle_e3_grade'] !== null && $al['moodle_e3_grade'] !== '') $evalGradesRow[] = (float)$al['moodle_e3_grade'];
+        if (!empty($evalGradesRow)) {
+            $calcMedia = round(array_sum($evalGradesRow) / count($evalGradesRow), 1);
+            if ($finalVal === null || (abs($finalVal - floor($calcMedia)) < 0.01 && $calcMedia != $finalVal)) {
+                $finalVal = $calcMedia;
+            }
+        }
+        $nota = $finalVal !== null ? number_format(round($finalVal, 1), 1) : '';
         $aptitud = strtoupper($al['moodle_aptitud'] ? $al['moodle_aptitud'] : '');
+        $estMatUp = strtoupper(trim((string)($al['matricula_estado'] ?? '')));
+        if (strpos($estMatUp, 'ABANDONO') !== false || strpos($estMatUp, 'BAJA') !== false || strpos($estMatUp, 'NO APTO') !== false || ($finalVal !== null && $finalVal < 5)) {
+            $aptitud = 'NO APTO';
+        }
         
         $pdf->Cell($w_alumno, 6, utf8_decode($nombreCompleto), 1, 0, 'L');
         $pdf->Cell($w_horas, 6, utf8_decode($tiempo), 1, 0, 'R');
@@ -535,6 +623,7 @@ if (empty($alumnos)) {
         if ($m3 === 'X') { $pdf->SetTextColor(22, 163, 74); $pdf->SetFont('Arial', 'B', 8); }
         $pdf->Cell($w_m, 6, utf8_decode($m3), 1, 0, 'C');
         $pdf->SetTextColor(0, 0, 0); $pdf->SetFont('Arial', '', 8);
+        $pdf->Cell($w_porc_contenidos, 6, utf8_decode($porc_contenidos), 1, 0, 'C');
         $pdf->Cell($w_e, 6, utf8_decode($e1), 1, 0, 'C');
         $pdf->Cell($w_e, 6, utf8_decode($e2), 1, 0, 'C');
         $pdf->Cell($w_e, 6, utf8_decode($e3), 1, 0, 'C');

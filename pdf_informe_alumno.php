@@ -58,9 +58,9 @@ if ($horas <= 0) {
 
 $moodle_progress = $data['moodle_progress'] !== null ? number_format((float)$data['moodle_progress'], 2) : '0.00';
 
-$e1 = $data['moodle_e1_grade'] !== null ? number_format(floor((float)$data['moodle_e1_grade']), 0) : '      ';
-$e2 = $data['moodle_e2_grade'] !== null ? number_format(floor((float)$data['moodle_e2_grade']), 0) : '      ';
-$e3 = $data['moodle_e3_grade'] !== null ? number_format(floor((float)$data['moodle_e3_grade']), 0) : '      ';
+$e1 = $data['moodle_e1_grade'] !== null ? number_format(round((float)$data['moodle_e1_grade'], 1), 1) : '      ';
+$e2 = $data['moodle_e2_grade'] !== null ? number_format(round((float)$data['moodle_e2_grade'], 1), 1) : '      ';
+$e3 = $data['moodle_e3_grade'] !== null ? number_format(round((float)$data['moodle_e3_grade'], 1), 1) : '      ';
 
 $eval_grades = [];
 if ($data['moodle_e2_grade'] !== null) $eval_grades[] = (float)$data['moodle_e2_grade'];
@@ -68,17 +68,26 @@ if ($data['moodle_e3_grade'] !== null) $eval_grades[] = (float)$data['moodle_e3_
 
 if ($data['moodle_final_grade'] !== null) {
     $final_val = (float)$data['moodle_final_grade'];
+    if (count($eval_grades) > 0) {
+        $calc_media = round(array_sum($eval_grades) / count($eval_grades), 1);
+        if (abs($final_val - floor($calc_media)) < 0.01 && $calc_media != $final_val) {
+            $final_val = $calc_media;
+        }
+    }
 } else {
-    $final_val = count($eval_grades) > 0 ? (array_sum($eval_grades) / count($eval_grades)) : 0.0;
+    $final_val = count($eval_grades) > 0 ? round(array_sum($eval_grades) / count($eval_grades), 1) : 0.0;
 }
-$final = number_format(floor($final_val), 0);
+$final = number_format(round($final_val, 1), 1);
 
 $controles_hechos = 0;
 if ($data['moodle_e1_completed'] || $data['moodle_e1_grade'] !== null) $controles_hechos++;
 if ($data['moodle_e2_completed'] || $data['moodle_e2_grade'] !== null) $controles_hechos++;
 if ($data['moodle_e3_completed'] || $data['moodle_e3_grade'] !== null) $controles_hechos++;
 
-if ($controles_hechos < 3 || $final_val < 5) {
+$estadoAlUpper = strtoupper(trim((string)($data['estado'] ?? '')));
+$isAbandonoAl = (strpos($estadoAlUpper, 'ABANDONO') !== false || strpos($estadoAlUpper, 'BAJA') !== false || strpos($estadoAlUpper, 'NO APTO') !== false || !empty($data['fecha_abandono']));
+
+if ($isAbandonoAl || $controles_hechos < 3 || $final_val < 5) {
     $apto = 'NO APTO';
 } else {
     $apto = 'APTO';
