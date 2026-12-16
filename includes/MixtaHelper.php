@@ -77,6 +77,12 @@ class MixtaHelper {
             if (!in_array('horas_teleformacion', $colsGr)) {
                 $pdo->exec("ALTER TABLE grupos ADD COLUMN horas_teleformacion DECIMAL(6,2) NULL DEFAULT NULL");
             }
+            if (!in_array('aclaracion_horario_presencial', $colsGr)) {
+                $pdo->exec("ALTER TABLE grupos ADD COLUMN aclaracion_horario_presencial TEXT NULL");
+            }
+            if (!in_array('aclaracion_horario_teleformacion', $colsGr)) {
+                $pdo->exec("ALTER TABLE grupos ADD COLUMN aclaracion_horario_teleformacion TEXT NULL");
+            }
         } catch (Exception $e) {
             error_log("MixtaHelper ensureSchema grupos: " . $e->getMessage());
         }
@@ -141,8 +147,35 @@ class MixtaHelper {
             if (!in_array('observaciones', $colsCs)) {
                 $pdo->exec("ALTER TABLE calendario_sesiones ADD COLUMN observaciones VARCHAR(255) DEFAULT '' AFTER duracion_minutos");
             }
+            if (!in_array('hora_manana_inicio', $colsCs)) {
+                $pdo->exec("ALTER TABLE calendario_sesiones ADD COLUMN hora_manana_inicio TIME NULL AFTER hora_fin");
+            }
+            if (!in_array('hora_manana_fin', $colsCs)) {
+                $pdo->exec("ALTER TABLE calendario_sesiones ADD COLUMN hora_manana_fin TIME NULL AFTER hora_manana_inicio");
+            }
+            if (!in_array('hora_tarde_inicio', $colsCs)) {
+                $pdo->exec("ALTER TABLE calendario_sesiones ADD COLUMN hora_tarde_inicio TIME NULL AFTER hora_manana_fin");
+            }
+            if (!in_array('hora_tarde_fin', $colsCs)) {
+                $pdo->exec("ALTER TABLE calendario_sesiones ADD COLUMN hora_tarde_fin TIME NULL AFTER hora_tarde_inicio");
+            }
         } catch (Exception $e) {
             error_log("MixtaHelper ensureSchema calendario_sesiones: " . $e->getMessage());
+        }
+
+        try {
+            // 5. grupo_formadores_modalidad: formadores por modalidad (Presencial / Teleformación) con sus horas
+            $pdo->exec("CREATE TABLE IF NOT EXISTS grupo_formadores_modalidad (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                grupo_id INT NOT NULL,
+                modalidad VARCHAR(30) NOT NULL DEFAULT 'Presencial',
+                usuario_id INT NOT NULL,
+                horas DECIMAL(6,2) NOT NULL DEFAULT 0,
+                creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_gfm_grupo_mod (grupo_id, modalidad)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        } catch (Exception $e) {
+            error_log("MixtaHelper ensureSchema grupo_formadores_modalidad: " . $e->getMessage());
         }
     }
 

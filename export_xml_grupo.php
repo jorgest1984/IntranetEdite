@@ -65,7 +65,7 @@ $grupo->appendChild($dom->createElement('comprobacion_requisitos', '1'));
 $sesionesP = [];
 $sesionesT = [];
 try {
-    $stSes = $pdo->prepare("SELECT fecha, modalidad, hora_inicio, hora_fin FROM calendario_sesiones WHERE grupo_id = ? ORDER BY fecha ASC, hora_inicio ASC");
+    $stSes = $pdo->prepare("SELECT fecha, modalidad, hora_inicio, hora_fin, hora_manana_inicio, hora_manana_fin, hora_tarde_inicio, hora_tarde_fin FROM calendario_sesiones WHERE grupo_id = ? ORDER BY fecha ASC, hora_inicio ASC");
     $stSes->execute([$grupo_id]);
     foreach ($stSes->fetchAll(PDO::FETCH_ASSOC) as $sr) {
         $m = MixtaHelper::normalizarModalidadItem($sr['modalidad'] ?? 'Presencial', 'Presencial');
@@ -124,15 +124,28 @@ $buildCentroNode = function($tipoFormacion, $sesionesList, $horarioDesdeDef, $ho
             $horario = $dom->createElement('horario');
             $horario->appendChild($dom->createElement('fecha_imparticion', date('d/m/Y', strtotime($fIso))));
             foreach ($items as $it) {
-                $hi = substr($it['hora_inicio'], 0, 5);
-                $hf = substr($it['hora_fin'], 0, 5);
-                $hNum = (int)substr($hi, 0, 2);
-                if ($hNum < 15) {
-                    $horario->appendChild($dom->createElement('horario_manana_desde', $hi));
-                    $horario->appendChild($dom->createElement('horario_manana_hasta', $hf));
-                } else {
-                    $horario->appendChild($dom->createElement('horario_tarde_desde', $hi));
-                    $horario->appendChild($dom->createElement('horario_tarde_hasta', $hf));
+                $mI = !empty($it['hora_manana_inicio']) ? substr($it['hora_manana_inicio'], 0, 5) : '';
+                $mF = !empty($it['hora_manana_fin']) ? substr($it['hora_manana_fin'], 0, 5) : '';
+                $tI = !empty($it['hora_tarde_inicio']) ? substr($it['hora_tarde_inicio'], 0, 5) : '';
+                $tF = !empty($it['hora_tarde_fin']) ? substr($it['hora_tarde_fin'], 0, 5) : '';
+                if ($mI && $mF) {
+                    $horario->appendChild($dom->createElement('horario_manana_desde', $mI));
+                    $horario->appendChild($dom->createElement('horario_manana_hasta', $mF));
+                }
+                if ($tI && $tF) {
+                    $horario->appendChild($dom->createElement('horario_tarde_desde', $tI));
+                    $horario->appendChild($dom->createElement('horario_tarde_hasta', $tF));
+                }
+                if (!$mI && !$tI) {
+                    $hi = substr($it['hora_inicio'], 0, 5);
+                    $hf = substr($it['hora_fin'], 0, 5);
+                    if ((int)substr($hi, 0, 2) < 15) {
+                        $horario->appendChild($dom->createElement('horario_manana_desde', $hi));
+                        $horario->appendChild($dom->createElement('horario_manana_hasta', $hf));
+                    } else {
+                        $horario->appendChild($dom->createElement('horario_tarde_desde', $hi));
+                        $horario->appendChild($dom->createElement('horario_tarde_hasta', $hf));
+                    }
                 }
             }
             $horarios->appendChild($horario);
