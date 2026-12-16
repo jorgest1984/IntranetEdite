@@ -2,7 +2,7 @@
 // ficha_llamada.php
 require_once 'includes/auth.php';
 
-if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS, ROLE_LECTURA])) {
     header("Location: dashboard.php");
     exit();
 }
@@ -362,14 +362,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_send_email']))
 
 // DETERMINAR PERMISOS DE EDICIÓN DE LLAMADA
 $puede_editar = false;
-if (!$llamada_db) {
-    // Si no hay llamada previa (creación de nueva llamada), cualquiera con acceso a la página puede editar/guardar
+if (has_permission([ROLE_LECTURA]) && !has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
+    $puede_editar = false;
+} elseif (!$llamada_db) {
+    // Si no hay llamada previa (creación de nueva llamada), cualquiera con permiso de escritura puede guardar
     $puede_editar = true;
 } else {
-    // Si la llamada ya existe, solo la puede editar el creador, coordinadores o administradores
+    // Si la llamada ya existe, la puede editar el creador, coordinadores o administradores
     if (has_permission([ROLE_ADMIN, ROLE_COORD])) {
         $puede_editar = true;
-    } elseif (isset($_SESSION['user_id']) && $llamada_db['usuario_id'] == $_SESSION['user_id'] && !has_permission([ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
+    } elseif (isset($_SESSION['user_id']) && $llamada_db['usuario_id'] == $_SESSION['user_id']) {
         $puede_editar = true;
     }
 }
@@ -474,7 +476,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_delete_call'])
 // PROCESAR BORRADO DE LLAMADA DESDE EL HISTORIAL
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_delete_history_call'])) {
     $delete_call_id = $_POST['delete_call_id'] ?? null;
-    if ($delete_call_id && has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
+    if ($delete_call_id && has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
         try {
             // Cargar detalles antes de borrar para auditar
             $stmt_check = $pdo->prepare("SELECT * FROM tutorias_seguimiento WHERE id = ?");
@@ -872,6 +874,129 @@ $cita_descripcion = $llamada_db['cita_descripcion'] ?? '';
         .btn-efp:hover { background: #e2e8f0; }
         .btn-primary-efp { background: #e2e8f0; color: var(--label-blue); }
 
+        /* Layout full-width: ficha ocupa el 100% y Doc Pendiente pasa a barra superior compacta */
+        .ficha-container {
+            display: block !important;
+            width: 100% !important;
+            max-width: 100% !important;
+        }
+        .ficha-main {
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+        }
+        .doc-status-strip {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px 18px;
+            background: var(--v2-surface, #ffffff);
+            border: 1px solid var(--v2-border, #e2e8f0);
+            border-left: 4px solid #dc2626;
+            border-radius: 14px;
+            padding: 12px 18px;
+            margin-bottom: 16px;
+            box-shadow: var(--v2-shadow-sm, 0 2px 8px rgba(15,23,42,0.05));
+        }
+        .doc-status-strip.all-ok {
+            border-left-color: #10b981;
+        }
+        .doc-strip-left {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px 10px;
+        }
+        .doc-strip-label {
+            font-size: 0.78rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--v2-ink-2, #334155);
+            margin-right: 4px;
+        }
+        .doc-pill-pending {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 11px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            background: #fef2f2;
+            color: #b91c1c;
+            border: 1px solid #fecaca;
+        }
+        .doc-pill-ok {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 11px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            background: #ecfdf5;
+            color: #047857;
+            border: 1px solid #a7f3d0;
+        }
+        .doc-strip-right {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+        .encuesta-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 12px;
+            border-radius: 999px;
+            font-size: 0.76rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+        .encuesta-pill.done {
+            background: #dcfce7;
+            color: #166534;
+            border: 1px solid #86efac;
+        }
+        .encuesta-pill.pending {
+            background: #fee2e2;
+            color: #991b1b;
+            border: 1px solid #fecaca;
+        }
+        .doc-otros-link {
+            font-size: 0.78rem;
+            font-weight: 700;
+            color: #b91c1c;
+            text-decoration: none;
+            padding: 5px 11px;
+            border-radius: 8px;
+            background: rgba(185, 28, 28, 0.06);
+            border: 1px solid rgba(185, 28, 28, 0.18);
+            transition: all 0.18s ease;
+        }
+        .doc-otros-link:hover {
+            background: #b91c1c;
+            color: #ffffff;
+        }
+        .hist-table-wrap {
+            width: 100%;
+            overflow-x: auto;
+            border-radius: 12px;
+            border: 1px solid var(--v2-border, #e2e8f0);
+        }
+        .hist-table-wrap table {
+            width: 100%;
+            min-width: 980px;
+            border-collapse: collapse;
+        }
+        .hist-table-wrap td {
+            vertical-align: top !important;
+        }
+
     </style>
 </head>
 <body>
@@ -891,8 +1016,38 @@ $cita_descripcion = $llamada_db['cita_descripcion'] ?? '';
                 <div class="alert alert-danger"><?= $error_msg ?></div>
             <?php endif; ?>
 
+            <?php
+                $docs_pendientes = [];
+                if ($matricula_db) {
+                    if (empty($matricula_db['dni_entregado'])) { $docs_pendientes[] = "DNI / NIE"; }
+                    if (empty($matricula_db['nomina_entregada'])) { $docs_pendientes[] = "Cabecera de Nómina / Recibo Autónomo"; }
+                    if (empty($matricula_db['anexo1_entregado'])) { $docs_pendientes[] = "Anexo I firmado"; }
+                }
+                $encuesta_realizada = ($matricula_db && !empty($matricula_db['encuesta'])) ? 1 : 0;
+            ?>
+
+            <!-- Barra compacta superior de Documentación Pendiente y Encuesta -->
+            <div class="doc-status-strip <?= empty($docs_pendientes) ? 'all-ok' : '' ?>">
+                <div class="doc-strip-left">
+                    <span class="doc-strip-label">📄 Doc. Pendiente:</span>
+                    <?php if (empty($docs_pendientes)): ?>
+                        <span class="doc-pill-ok">✓ Sin documentación pendiente</span>
+                    <?php else: ?>
+                        <?php foreach ($docs_pendientes as $doc): ?>
+                            <span class="doc-pill-pending">• <?= htmlspecialchars($doc) ?></span>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </div>
+                <div class="doc-strip-right">
+                    <span class="encuesta-pill <?= $encuesta_realizada ? 'done' : 'pending' ?>">
+                        <?= $encuesta_realizada ? '✓ Encuesta realizada' : '⚠ Encuesta NO realizada' ?>
+                    </span>
+                    <a href="#" class="doc-otros-link">Mostrar doc pendiente otros cursos</a>
+                </div>
+            </div>
+
             <div class="ficha-container">
-                <!-- COLUMNA PRINCIPAL -->
+                <!-- COLUMNA PRINCIPAL (100% ANCHO) -->
                 <div class="ficha-main">
                     <div class="ficha-header">
                         <h1>FICHA DE LLAMADA DE SEGUIMIENTO</h1>
@@ -1265,18 +1420,18 @@ $cita_descripcion = $llamada_db['cita_descripcion'] ?? '';
                         <?php if (empty($historial_llamadas)): ?>
                             <div style="color: #64748b; font-size: 0.85rem; font-weight: 500;">No hay llamadas previas registradas para este alumno.</div>
                         <?php else: ?>
-                            <div style="overflow-x: auto; width: 100%;">
-                                <table class="table-custom" style="width: 100%; border-collapse: collapse; font-size: 0.8rem; text-align: left;">
+                            <div class="hist-table-wrap">
+                                <table class="table-custom" style="width: 100%; border-collapse: collapse; font-size: 0.84rem; text-align: left;">
                                     <thead>
                                         <tr style="background: #f8fafc;">
-                                            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.75rem;">Fecha / Hora</th>
-                                            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.75rem;">Motivo / Forma</th>
-                                            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.75rem;">Comercial</th>
-                                            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.75rem;">Asunto</th>
-                                            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.75rem;">Notas / Observaciones</th>
-                                            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.75rem;">Resultado</th>
-                                            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.75rem;">Cita Programada</th>
-                                            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1; text-align: center; width: 60px;"></th>
+                                            <th style="padding: 10px 12px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.74rem; width: 105px;">Fecha / Hora</th>
+                                            <th style="padding: 10px 12px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.74rem; width: 130px;">Motivo / Forma</th>
+                                            <th style="padding: 10px 12px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.74rem; width: 150px;">Comercial</th>
+                                            <th style="padding: 10px 12px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.74rem; width: 170px;">Asunto</th>
+                                            <th style="padding: 10px 12px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.74rem; min-width: 280px;">Notas / Observaciones</th>
+                                            <th style="padding: 10px 12px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.74rem; width: 115px;">Resultado</th>
+                                            <th style="padding: 10px 12px; border-bottom: 2px solid #cbd5e1; color: var(--label-blue); font-weight: 800; text-transform: uppercase; font-size: 0.74rem; width: 130px;">Cita Programada</th>
+                                            <th style="padding: 10px 12px; border-bottom: 2px solid #cbd5e1; text-align: center; width: 115px;">Acciones</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -1296,7 +1451,7 @@ $cita_descripcion = $llamada_db['cita_descripcion'] ?? '';
                                                     <div style="font-weight: 600; color: #334155;"><?= htmlspecialchars(($hl['comercial_nombre'] ?? '') . ' ' . ($hl['comercial_apellidos'] ?? '')) ?: 'Sistema' ?></div>
                                                 </td>
                                                 <td style="padding: 10px; vertical-align: middle; font-weight: 600; color: var(--label-blue);"><?= htmlspecialchars($hl['asunto'] ?? 'TURISMO') ?></td>
-                                                <td style="padding: 10px; vertical-align: middle; max-width: 300px; white-space: normal; color: #475569; line-height: 1.4;">
+                                                <td style="padding: 10px 12px; white-space: normal; color: #475569; line-height: 1.5;">
                                                     <?= nl2br(htmlspecialchars($hl['observaciones_internas'] ?: ($hl['notes'] ?? ($hl['notas'] ?? '')))) ?>
                                                 </td>
                                                 <td style="padding: 10px; vertical-align: middle;">
@@ -1340,42 +1495,6 @@ $cita_descripcion = $llamada_db['cita_descripcion'] ?? '';
                             </div>
                         <?php endif; ?>
                     </section>
-                </div>
-
-                <!-- COLUMNA LATERAL (SIDEBAR) -->
-                <div class="ficha-sidebar">
-                    <div class="sidebar-card">
-                        <div class="sidebar-header">
-                            <h3>Doc pendiente:</h3>
-                        </div>
-                        <?php
-                        $docs_pendientes = [];
-                        if ($matricula_db) {
-                            if (empty($matricula_db['dni_entregado'])) { $docs_pendientes[] = "DNI / NIE"; }
-                            if (empty($matricula_db['nomina_entregada'])) { $docs_pendientes[] = "Cabecera de Nómina / Recibo Autónomo"; }
-                            if (empty($matricula_db['anexo1_entregado'])) { $docs_pendientes[] = "Anexo I firmado"; }
-                        }
-                        ?>
-                        <div class="sidebar-body" style="font-size: 0.8rem; font-weight: 600; color: #b91c1c; display: flex; flex-direction: column; gap: 8px;">
-                            <?php if (empty($docs_pendientes)): ?>
-                                <div style="color: #166534;">✓ Sin documentación pendiente</div>
-                            <?php else: ?>
-                                <?php foreach ($docs_pendientes as $doc): ?>
-                                    <div>• <?= htmlspecialchars($doc) ?></div>
-                                <?php endforeach; ?>
-                            <?php endif; ?>
-                        </div>
-                        <?php
-                        $encuesta_realizada = 0;
-                        if ($matricula_db) {
-                            $encuesta_realizada = isset($matricula_db['encuesta']) ? $matricula_db['encuesta'] : 0;
-                        }
-                        ?>
-                        <div class="status-badge <?= $encuesta_realizada ? 'status-success' : 'status-danger' ?>" style="<?= $encuesta_realizada ? 'background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; border-top: 1px solid #bbf7d0; border-bottom: 1px solid #bbf7d0;' : '' ?>">
-                            Encuesta <?= $encuesta_realizada ? 'REALIZADA' : 'NO realizada' ?>
-                        </div>
-                        <a href="#" class="btn-link">Mostrar doc pendiente otros cursos</a>
-                    </div>
                 </div>
             </div>
         </main>

@@ -52,10 +52,10 @@ $stmtTutorias = $pdo->prepare("
     JOIN alumnos a ON ts.alumno_id = a.id
     JOIN matriculas m ON m.alumno_id = a.id
     LEFT JOIN usuarios u ON ts.usuario_id = u.id
-    WHERE ts.curso_id = ? AND m.grupo_id = ?
+    WHERE (ts.curso_id = ? OR ts.curso_id = (SELECT curso_id FROM acciones_formativas WHERE id = ?)) AND m.grupo_id = ?
     ORDER BY a.primer_apellido ASC, a.segundo_apellido ASC, a.nombre ASC, ts.fecha ASC, ts.hora ASC
 ");
-$stmtTutorias->execute([$accion_id, $grupo_id]);
+$stmtTutorias->execute([$accion_id, $accion_id, $grupo_id]);
 $tutorias = $stmtTutorias->fetchAll(PDO::FETCH_ASSOC);
 
 // Determinar el tutor principal (el que más llamadas ha hecho) o dejarlo en blanco si no hay

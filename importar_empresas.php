@@ -133,18 +133,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['archivo_csv'])) {
                         continue;
                     }
 
-                    // Comprobar si ya existe por CIF o Nombre
-                    $existe = false;
-                    if (!empty($cif)) {
-                        $stCh = $pdo->prepare("SELECT id FROM empresas WHERE cif = ? AND cif <> '' LIMIT 1");
-                        $stCh->execute([$cif]);
-                        if ($stCh->fetch()) $existe = true;
-                    }
-                    if (!$existe) {
-                        $stChN = $pdo->prepare("SELECT id FROM empresas WHERE nombre = ? LIMIT 1");
-                        $stChN->execute([$nombre]);
-                        if ($stChN->fetch()) $existe = true;
-                    }
+                    // Comprobar si ya existe por CIF o Nombre normalizado
+                    require_once 'includes/empresa_helper.php';
+                    $parsedCsvEmp = extract_cif_and_clean_name($nombre, $cif);
+                    $nombre = $parsedCsvEmp['nombre'];
+                    $cif = $parsedCsvEmp['cif'] !== '' ? $parsedCsvEmp['cif'] : null;
+
+                    $existingEmpRow = find_existing_empresa($pdo, $nombre, $cif ?? '', 0);
+                    $existe = !empty($existingEmpRow);
 
                     if ($existe) {
                         $duplicadas++;
@@ -153,7 +149,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['archivo_csv'])) {
                     $datos_preview[] = [
                         'linea' => $num_linea,
                         'nombre' => $nombre,
-                        'cif' => $cif,
+                        'cif' => $cif ?? '',
                         'email' => $email,
                         'telefono' => $telefono,
                         'localidad' => $localidad,
@@ -171,9 +167,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['archivo_csv'])) {
                     if (!$simulacion) {
                         try {
                             if ($existe) {
-                                // Actualizar si existe
-                                $stUp = $pdo->prepare("UPDATE empresas SET email=?, telefono=?, localidad=?, provincia=?, cp=?, actividad=?, sector=?, contacto_nombre=?, contacto_telefono=?, es_promax=?, es_gestora=?, comercial_id=COALESCE(?, comercial_id) WHERE cif=? OR nombre=?");
-                                $stUp->execute([$email, $telefono, $localidad, $provincia, $cp, $actividad, $sector, $contacto_nombre, $contacto_telefono, $es_promax, $es_gestora, $comercial_id_asignado, $cif, $nombre]);
+                                // Actualizar por ID exacto de la empresa existente (nunca duplicar)
+                                $stUp = $pdo->prepare("UPDATE empresas SET cif=COALESCE(NULLIF(?, ''), cif), email=COALESCE(NULLIF(?, ''), email), telefono=COALESCE(NULLIF(?, ''), telefono), localidad=COALESCE(NULLIF(?, ''), localidad), provincia=COALESCE(NULLIF(?, ''), provincia), cp=COALESCE(NULLIF(?, ''), cp), actividad=COALESCE(NULLIF(?, ''), actividad), sector=COALESCE(NULLIF(?, ''), sector), contacto_nombre=COALESCE(NULLIF(?, ''), contacto_nombre), contacto_telefono=COALESCE(NULLIF(?, ''), contacto_telefono), es_promax=?, es_gestora=?, comercial_id=COALESCE(?, comercial_id) WHERE id=?");
+                                $stUp->execute([$cif ?? '', $email, $telefono, $localidad, $provincia, $cp, $actividad, $sector, $contacto_nombre, $contacto_telefono, $es_promax, $es_gestora, $comercial_id_asignado, (int)$existingEmpRow['id']]);
                                 $actualizadas++;
                             } else {
                                 // Insertar nuevo

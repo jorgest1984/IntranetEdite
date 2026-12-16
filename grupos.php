@@ -152,8 +152,9 @@ try {
                    c_sede.nombre as sede_nombre,
                    COALESCE(CONCAT(u_tutor.nombre, ' ', u_tutor.apellidos), CONCAT(altut.nombre, ' ', altut.primer_apellido), '-') as tutor1_nombre,
                    (SELECT COUNT(*) FROM matriculas m_inscr WHERE m_inscr.grupo_id = g.id) as total_inscritos,
-                   (SELECT COUNT(*) FROM matriculas m_admit WHERE m_admit.grupo_id = g.id AND m_admit.estado = 'Activo') as total_admitidos,
-                   (SELECT COUNT(*) FROM matriculas m_final WHERE m_final.grupo_id = g.id AND m_final.estado = 'Finalizada') as total_finalizados
+                   (SELECT COUNT(*) FROM matriculas m_admit WHERE m_admit.grupo_id = g.id AND UPPER(TRIM(m_admit.estado)) IN ('ACTIVO', 'ADMITIDO', 'EMPLEADO EN CURSO', 'FINALIZADO', 'FINALIZADA', 'FINALIZADO SOBRANTE')) as total_admitidos,
+                   (SELECT COUNT(*) FROM matriculas m_final WHERE m_final.grupo_id = g.id AND UPPER(TRIM(m_final.estado)) IN ('FINALIZADO', 'FINALIZADA', 'FINALIZADO SOBRANTE')) as total_finalizados,
+                   (SELECT COUNT(*) FROM matriculas m_aban WHERE m_aban.grupo_id = g.id AND UPPER(TRIM(m_aban.estado)) IN ('ABANDONO', 'BAJA', 'BAJA POR COLOCACIÓN', 'CANCELADA', 'ANULADA')) as total_abandonos
             FROM grupos g
             INNER JOIN acciones_formativas af ON g.accion_id = af.id
             INNER JOIN cursos cu ON af.curso_id = cu.id

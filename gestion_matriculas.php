@@ -23,6 +23,8 @@ $stmtGrupos = $pdo->prepare("SELECT * FROM grupos WHERE accion_id = ? ORDER BY C
 $stmtGrupos->execute([$af_id]);
 $todos_grupos = $stmtGrupos->fetchAll(PDO::FETCH_ASSOC);
 
+$is_view_pendientes = (isset($_GET['view']) && $_GET['view'] === 'pendientes');
+
 $req_grupo_id = (int)($_GET['grupo_id'] ?? ($_POST['grupo_id'] ?? 0));
 $grupo_full = null;
 
@@ -43,7 +45,9 @@ if (!$grupo_full) {
     // Crear grupo automático para esta acción si no existía ninguno
     $stmt = $pdo->prepare("INSERT INTO grupos (accion_id, numero_grupo, modalidad, horas) VALUES (?, ?, ?, ?)");
     $stmt->execute([$af_id, '1', $accion['modalidad'], $accion['duracion']]);
-    $grupo_id = $pdo->lastInsertId();
+    $grupo_id = (int)$pdo->lastInsertId();
+    require_once 'includes/inspector_helper.php';
+    ensure_group_inspector($pdo, $grupo_id, true);
     
     $stmt = $pdo->prepare("SELECT * FROM grupos WHERE id = ?");
     $stmt->execute([$grupo_id]);
@@ -51,6 +55,109 @@ if (!$grupo_full) {
     $todos_grupos = [$grupo_full];
 } else {
     $grupo_id = (int)$grupo_full['id'];
+}
+
+// Obtener alumnos pendientes (inscritos en la Acción Formativa sin grupo asignado)
+$stmtPending = $pdo->prepare("
+    SELECT m.id as matricula_id, m.estado as matricula_estado, m.fecha_matricula, m.creado_en,
+           m.dni_entregado, m.nomina_entregada, m.anexo1_entregado,
+           a.id as alumno_id, a.nombre, a.primer_apellido, a.segundo_apellido, a.dni, a.email, a.telefono, a.telefono_empresa,
+           a.moodle_user_id, a.plat_usuario,
+           e.nombre as empresa_nombre, e.cif as empresa_cif
+    FROM matriculas m
+    JOIN alumnos a ON m.alumno_id = a.id
+    LEFT JOIN empresas e ON a.ultima_empresa_id = e.id
+    WHERE (m.accion_id = ? OR (m.grupo_id IS NULL AND m.convocatoria_id = ?))
+      AND m.grupo_id IS NULL
+      AND (m.estado IS NULL OR UPPER(m.estado) != 'BAJA')
+    ORDER BY m.id DESC
+");
+$stmtPending->execute([$af_id, $accion['plan_id']]);
+$alumnos_pendientes = $stmtPending->fetchAll(PDO::FETCH_ASSOC);
+$cntPendientes = count($alumnos_pendientes);
+
+// Procesar Asignar Alumno Pendiente a un Grupo
+if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action_asignar_grupo'])) {
+    $matricula_id = (int)($_POST['matricula_id'] ?? 0);
+    $assign_grupo_id = (int)($_POST['assign_grupo_id'] ?? 0);
+    
+    try {
+        if (!$matricula_id || !$assign_grupo_id) {
+            throw new Exception("Debes seleccionar un grupo válido.");
+        }
+        
+        $stmtCheckG = $pdo->prepare("SELECT id, accion_id FROM grupos WHERE id = ? AND accion_id = ?");
+        $stmtCheckG->execute([$assign_grupo_id, $af_id]);
+        if (!$stmtCheckG->fetch()) {
+            throw new Exception("El grupo seleccionado no pertenece a esta Acción Formativa.");
+        }
+        
+        $stmtMat = $pdo->prepare("SELECT alumno_id FROM matriculas WHERE id = ?");
+        $stmtMat->execute([$matricula_id]);
+        $alId = $stmtMat->fetchColumn();
+        if (!$alId) {
+            throw new Exception("Matrícula no encontrada.");
+        }
+        
+        $checkHours = validate_plan_hours_limit($pdo, $alId, $assign_grupo_id);
+        if (!$checkHours['allowed']) {
+            throw new Exception($checkHours['message']);
+        }
+        
+        $pdo->prepare("UPDATE matriculas SET grupo_id = ?, accion_id = ? WHERE id = ?")->execute([$assign_grupo_id, $af_id, $matricula_id]);
+        
+        header("Location: gestion_matriculas.php?af_id=$af_id&grupo_id=$assign_grupo_id&assigned_success=1");
+        exit();
+    } catch (Exception $e) {
+        $error = "Error al asignar alumno a grupo: " . $e->getMessage();
+    }
+}
+
+// Procesar Desasignar Alumno de Grupo (mover a Pendiente en Acción Formativa)
+if (isset($_GET['desasignar_id'])) {
+    $desasignar_id = (int)$_GET['desasignar_id'];
+    try {
+        $stmtM = $pdo->prepare("
+            SELECT m.alumno_id, a.moodle_user_id, af.id_plataforma as af_moodle_id, g.id_plataforma as grupo_moodle_id
+            FROM matriculas m
+            JOIN alumnos a ON m.alumno_id = a.id
+            JOIN grupos g ON m.grupo_id = g.id
+            JOIN acciones_formativas af ON g.accion_id = af.id
+            WHERE m.id = ? AND m.grupo_id = ?
+        ");
+        $stmtM->execute([$desasignar_id, $grupo_id]);
+        $rowM = $stmtM->fetch(PDO::FETCH_ASSOC);
+        
+        if ($rowM) {
+            if (!empty($rowM['moodle_user_id']) && !empty($rowM['af_moodle_id'])) {
+                try {
+                    require_once 'includes/moodle_api.php';
+                    $moodle = new MoodleAPI($pdo);
+                    if ($moodle->isConfigured()) {
+                        $moodle->unenrolUser($rowM['moodle_user_id'], $rowM['af_moodle_id']);
+                    }
+                } catch (Exception $mEx) {}
+            }
+            
+            $pdo->prepare("UPDATE matriculas SET grupo_id = NULL, accion_id = ? WHERE id = ?")->execute([$af_id, $desasignar_id]);
+            header("Location: gestion_matriculas.php?af_id=$af_id&view=pendientes&unassigned_success=1");
+            exit();
+        }
+    } catch (Exception $e) {
+        $error = "Error al desasignar del grupo: " . $e->getMessage();
+    }
+}
+
+// Procesar Eliminar Preinscripción Pendiente
+if (isset($_GET['remove_pending_id'])) {
+    $rem_id = (int)$_GET['remove_pending_id'];
+    try {
+        $pdo->prepare("DELETE FROM matriculas WHERE id = ? AND accion_id = ? AND grupo_id IS NULL")->execute([$rem_id, $af_id]);
+        header("Location: gestion_matriculas.php?af_id=$af_id&view=pendientes&removed=1");
+        exit();
+    } catch (Exception $e) {
+        $error = "Error al eliminar inscripción pendiente: " . $e->getMessage();
+    }
 }
 
 // Obtener listado de tutores activos
@@ -86,9 +193,25 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action_save_personal']
         
         if ($moodle->isConfigured()) {
             // El ID del curso Moodle está en el campo de la acción formativa:
-            $courseMoodleId = $accion['id_plataforma'] ?: null;
+            $rawCourseId = $accion['id_plataforma'] ?: ($grupo_full['codigo_plat'] ?? null);
+            $courseMoodleId = $rawCourseId ? ($moodle->findCourseId($rawCourseId) ?: (is_numeric($rawCourseId) ? (int)$rawCourseId : null)) : null;
             
             if ($courseMoodleId) {
+                if ((string)$courseMoodleId !== (string)($accion['id_plataforma'] ?? '')) {
+                    $pdo->prepare("UPDATE acciones_formativas SET id_plataforma = ? WHERE id = ?")->execute([$courseMoodleId, $af_id]);
+                }
+                $moodleGroupId = !empty($grupo_full['id_plataforma']) && is_numeric($grupo_full['id_plataforma']) ? (int)$grupo_full['id_plataforma'] : null;
+                if (!$moodleGroupId) {
+                    try {
+                        $groupName = !empty($grupo_full['numero_grupo']) ? "GRUPO-" . $grupo_full['numero_grupo'] : "GRUPO-1";
+                        $newGrp = $moodle->createGroup($courseMoodleId, $groupName, "Grupo sincronizado desde Intranet");
+                        if (isset($newGrp[0]['id'])) {
+                            $moodleGroupId = (int)$newGrp[0]['id'];
+                            $pdo->prepare("UPDATE grupos SET id_plataforma = ? WHERE id = ?")->execute([$moodleGroupId, $grupo_id]);
+                        }
+                    } catch (Exception $grpEx) {}
+                }
+
                 // Sincronizar tutores seleccionados
                 $tutors_synced = [];
                 $tutor_ids_to_sync = array_filter([$tutor_id, $tutor_id_2, $tutor_reserva_id]);
@@ -121,8 +244,14 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action_save_personal']
                         }
                         
                         if ($moodleTutorId) {
+                            if (empty($tutor_user['moodle_user_id'])) {
+                                $pdo->prepare("UPDATE usuarios SET moodle_user_id = ? WHERE id = ?")->execute([$moodleTutorId, $tid]);
+                            }
                             // Enrol tutor as editing teacher (role ID 3)
                             $moodle->enrolUser($moodleTutorId, $courseMoodleId, 3);
+                            if (!empty($moodleGroupId)) {
+                                $moodle->addUserToGroup((int)$moodleGroupId, (int)$moodleTutorId);
+                            }
                             $tutors_synced[] = $tutor_user['nombre'];
                         }
                     }
@@ -134,7 +263,6 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action_save_personal']
                 
                 // Sincronizar Inspector del SEPE (Usuario Gestor)
                 if (!empty($usuario_gestor)) {
-                    $moodleGroupId = !empty($grupo_full['id_plataforma']) && is_numeric($grupo_full['id_plataforma']) ? (int)$grupo_full['id_plataforma'] : null;
                     $gestorUserId = $moodle->provisionInspector($courseMoodleId, $moodleGroupId, $usuario_gestor, $contrasena_gestor);
                     if ($gestorUserId) {
                         $clean_username = preg_replace('/[^a-z0-9_.-]/', '', strtolower(str_replace(' ', '_', $usuario_gestor)));
@@ -238,14 +366,31 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action_quick_create_en
             }
         }
 
+        // Vincular o dar de alta empresa y CIF si se han indicado (sin duplicar)
+        $new_empresa_nombre = trim($_POST['new_empresa_nombre'] ?? '');
+        $new_empresa_cif = strtoupper(trim($_POST['new_empresa_cif'] ?? ''));
+        if (!empty($new_empresa_cif) || !empty($new_empresa_nombre)) {
+            require_once 'includes/empresa_helper.php';
+            $emp_id = find_or_create_empresa($pdo, $new_empresa_nombre, $new_empresa_cif);
+            $pdo->prepare("UPDATE alumnos SET ultima_empresa_id = ? WHERE id = ?")->execute([$emp_id, $alumno_id]);
+        }
+
         if ($alumno_id > 0) {
-            $checkHours = validate_plan_hours_limit($pdo, $alumno_id, $grupo_id);
-            if (!$checkHours['allowed']) {
-                throw new Exception($checkHours['message']);
+            $target_grupo_id = !empty($_POST['target_grupo_id']) ? (int)$_POST['target_grupo_id'] : null;
+            if ($target_grupo_id) {
+                $checkHours = validate_plan_hours_limit($pdo, $alumno_id, $target_grupo_id);
+                if (!$checkHours['allowed']) {
+                    throw new Exception($checkHours['message']);
+                }
+                $stmtMat = $pdo->prepare("INSERT IGNORE INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) VALUES (?, ?, ?, ?, 'Inscrito', CURDATE())");
+                $stmtMat->execute([$alumno_id, $af_id, $target_grupo_id, $accion['plan_id']]);
+                header("Location: gestion_matriculas.php?af_id=$af_id&grupo_id=$target_grupo_id&success=1");
+            } else {
+                // Inscribir en la Acción Formativa sin grupo (Pendiente de confirmar documentación)
+                $stmtMat = $pdo->prepare("INSERT IGNORE INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) VALUES (?, ?, NULL, ?, 'Inscrito', CURDATE())");
+                $stmtMat->execute([$alumno_id, $af_id, $accion['plan_id']]);
+                header("Location: gestion_matriculas.php?af_id=$af_id&view=pendientes&success_pending=1");
             }
-            $stmtMat = $pdo->prepare("INSERT IGNORE INTO matriculas (alumno_id, grupo_id, convocatoria_id, estado, fecha_matricula) VALUES (?, ?, ?, 'Inscrito', CURDATE())");
-            $stmtMat->execute([$alumno_id, $grupo_id, $accion['plan_id']]);
-            header("Location: gestion_matriculas.php?af_id=$af_id&grupo_id=$grupo_id&success=1");
             exit();
         } else {
             throw new Exception("No se pudo registrar el alumno.");
@@ -274,14 +419,22 @@ if (isset($_POST['add_alumno_id']) || !empty($_POST['student_search_text'])) {
         }
 
         if ($alumno_id) {
-            $checkHours = validate_plan_hours_limit($pdo, $alumno_id, $grupo_id);
-            if (!$checkHours['allowed']) {
-                throw new Exception($checkHours['message']);
+            $target_grupo_id = !empty($_POST['target_grupo_id']) ? (int)$_POST['target_grupo_id'] : null;
+            if ($target_grupo_id) {
+                $checkHours = validate_plan_hours_limit($pdo, $alumno_id, $target_grupo_id);
+                if (!$checkHours['allowed']) {
+                    throw new Exception($checkHours['message']);
+                }
+                $stmt = $pdo->prepare("INSERT IGNORE INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) 
+                                       VALUES (?, ?, ?, ?, 'Inscrito', CURDATE())");
+                $stmt->execute([$alumno_id, $af_id, $target_grupo_id, $accion['plan_id']]);
+                header("Location: gestion_matriculas.php?af_id=$af_id&grupo_id=$target_grupo_id&success=1");
+            } else {
+                $stmt = $pdo->prepare("INSERT IGNORE INTO matriculas (alumno_id, accion_id, grupo_id, convocatoria_id, estado, fecha_matricula) 
+                                       VALUES (?, ?, NULL, ?, 'Inscrito', CURDATE())");
+                $stmt->execute([$alumno_id, $af_id, $accion['plan_id']]);
+                header("Location: gestion_matriculas.php?af_id=$af_id&view=pendientes&success_pending=1");
             }
-            $stmt = $pdo->prepare("INSERT IGNORE INTO matriculas (alumno_id, grupo_id, convocatoria_id, estado, fecha_matricula) 
-                                   VALUES (?, ?, ?, 'Inscrito', CURDATE())");
-            $stmt->execute([$alumno_id, $grupo_id, $accion['plan_id']]);
-            header("Location: gestion_matriculas.php?af_id=$af_id&grupo_id=$grupo_id&success=1");
             exit();
         }
     } catch (Exception $e) { $error = $e->getMessage(); }
@@ -294,25 +447,35 @@ if (isset($_GET['reactivar_id'])) {
     $moodle_status = 'skipped';
     
     try {
-        $stmtMat = $pdo->prepare("SELECT m.alumno_id, a.moodle_user_id, a.email, a.nombre, a.primer_apellido, a.segundo_apellido, c.nombre_largo as curso_titulo, COALESCE(c.moodle_id, af.id_plataforma) as curso_moodle_id
+        $stmtMat = $pdo->prepare("SELECT m.alumno_id, a.moodle_user_id, a.email, a.dni, a.nombre, a.primer_apellido, a.segundo_apellido,
+                                          c.nombre_largo as curso_titulo,
+                                          af.id_plataforma as af_moodle_id,
+                                          c.moodle_id as curso_moodle_id,
+                                          g.id_plataforma as grupo_moodle_id
                                   FROM matriculas m 
                                   JOIN alumnos a ON m.alumno_id = a.id
                                   JOIN grupos g ON m.grupo_id = g.id
                                   JOIN acciones_formativas af ON g.accion_id = af.id
-                                  JOIN cursos c ON af.curso_id = c.id
+                                  LEFT JOIN cursos c ON af.curso_id = c.id
                                   WHERE m.id = ? AND m.grupo_id = ?");
         $stmtMat->execute([$matricula_id, $grupo_id]);
         $mat_info = $stmtMat->fetch(PDO::FETCH_ASSOC);
 
         if ($mat_info) {
             $moodleUserId = $mat_info['moodle_user_id'];
-            $courseMoodleId = $mat_info['curso_moodle_id'];
+            $courseMoodleId = !empty($mat_info['af_moodle_id']) ? (int)$mat_info['af_moodle_id'] : (int)($mat_info['curso_moodle_id'] ?? 0);
+            $groupMoodleId = !empty($mat_info['grupo_moodle_id']) ? (int)$mat_info['grupo_moodle_id'] : null;
 
             require_once 'includes/moodle_api.php';
             $moodle = new MoodleAPI($pdo);
             if ($moodle->isConfigured() && !empty($moodleUserId) && !empty($courseMoodleId)) {
                 try {
                     $moodle->enrolUser($moodleUserId, $courseMoodleId, 5); // Rol student (5)
+                    if ($groupMoodleId) {
+                        try {
+                            $moodle->addUserToGroup($groupMoodleId, $moodleUserId);
+                        } catch (Exception $grpEx) {}
+                    }
                     $moodle_status = 'success';
                 } catch (Exception $moodleEx) {
                     $moodle_error = $moodleEx->getMessage();
@@ -338,40 +501,61 @@ if (isset($_GET['remove_id'])) {
     
     // Obtener los IDs de Moodle y datos del alumno/curso antes de procesar
     try {
-        $stmtMat = $pdo->prepare("SELECT m.alumno_id, a.moodle_user_id, a.email, a.nombre, a.primer_apellido, a.segundo_apellido, c.nombre_largo as curso_titulo, COALESCE(c.moodle_id, af.id_plataforma) as curso_moodle_id
+        $stmtMat = $pdo->prepare("SELECT m.alumno_id, a.moodle_user_id, a.email, a.dni, a.nombre, a.primer_apellido, a.segundo_apellido,
+                                          c.nombre_largo as curso_titulo,
+                                          af.id_plataforma as af_moodle_id,
+                                          c.moodle_id as curso_moodle_id,
+                                          g.id_plataforma as grupo_moodle_id
                                   FROM matriculas m 
                                   JOIN alumnos a ON m.alumno_id = a.id
                                   JOIN grupos g ON m.grupo_id = g.id
                                   JOIN acciones_formativas af ON g.accion_id = af.id
-                                  JOIN cursos c ON af.curso_id = c.id
+                                  LEFT JOIN cursos c ON af.curso_id = c.id
                                   WHERE m.id = ? AND m.grupo_id = ?");
         $stmtMat->execute([$matricula_id, $grupo_id]);
         $mat_info = $stmtMat->fetch(PDO::FETCH_ASSOC);
 
         if ($mat_info) {
             $moodleUserId = $mat_info['moodle_user_id'];
-            $courseMoodleId = $mat_info['curso_moodle_id'];
             $email = $mat_info['email'];
 
             require_once 'includes/moodle_api.php';
             $moodle = new MoodleAPI($pdo);
             if ($moodle->isConfigured()) {
-                // Fallback: si no tenemos el moodle_user_id guardado localmente, lo buscamos en Moodle por email
-                if (empty($moodleUserId) && !empty($email)) {
-                    try {
-                        $existingUsers = $moodle->getUsersByField('email', [$email]);
-                        if (!empty($existingUsers) && isset($existingUsers['users'][0])) {
-                            $moodleUserId = $existingUsers['users'][0]['id'];
-                            $pdo->prepare("UPDATE alumnos SET moodle_user_id = ? WHERE id = ?")->execute([$moodleUserId, $mat_info['alumno_id']]);
-                        }
-                    } catch (Exception $lookupEx) {
-                        // Silencioso
+                // Fallback: si no tenemos el moodle_user_id guardado localmente, lo buscamos en Moodle por email o por DNI
+                if (empty($moodleUserId)) {
+                    if (!empty($email)) {
+                        try {
+                            $existingUsers = $moodle->getUsersByField('email', [$email]);
+                            if (!empty($existingUsers) && isset($existingUsers['users'][0])) {
+                                $moodleUserId = $existingUsers['users'][0]['id'];
+                                $pdo->prepare("UPDATE alumnos SET moodle_user_id = ? WHERE id = ?")->execute([$moodleUserId, $mat_info['alumno_id']]);
+                            }
+                        } catch (Exception $lookupEx) {}
+                    }
+                    if (empty($moodleUserId) && !empty($mat_info['dni'])) {
+                        try {
+                            $cleanDni = strtolower(trim(str_replace([' ', '-', '.'], '', $mat_info['dni'])));
+                            $existingUsersDni = $moodle->getUsersByField('username', [$cleanDni]);
+                            if (!empty($existingUsersDni) && isset($existingUsersDni['users'][0])) {
+                                $moodleUserId = $existingUsersDni['users'][0]['id'];
+                                $pdo->prepare("UPDATE alumnos SET moodle_user_id = ? WHERE id = ?")->execute([$moodleUserId, $mat_info['alumno_id']]);
+                            }
+                        } catch (Exception $lookupEx2) {}
                     }
                 }
 
-                if (!empty($moodleUserId) && !empty($courseMoodleId)) {
+                // Desmatricular de TODOS los IDs de curso asociados (af.id_plataforma y c.moodle_id)
+                $courseIdsToUnenrol = array_unique(array_filter([
+                    (int)($mat_info['af_moodle_id'] ?? 0),
+                    (int)($mat_info['curso_moodle_id'] ?? 0)
+                ]));
+
+                if (!empty($moodleUserId) && !empty($courseIdsToUnenrol)) {
                     try {
-                        $moodle->unenrolUser($moodleUserId, $courseMoodleId);
+                        foreach ($courseIdsToUnenrol as $cid) {
+                            $moodle->unenrolUser($moodleUserId, $cid);
+                        }
                         $moodle_status = 'success';
                     } catch (Exception $moodleEx) {
                         $moodle_error = $moodleEx->getMessage();
@@ -431,52 +615,62 @@ if (isset($_GET['remove_id'])) {
     exit();
 }
 
-// Limpieza automática de matrículas erróneas de tutores e inspectores en este grupo
+// Limpieza automática únicamente de cuentas de inspectores/SEPE (no borrar tutores que cursan como alumnos)
 try {
     $pdo->prepare("
         DELETE m FROM matriculas m
         JOIN alumnos a ON m.alumno_id = a.id
         WHERE m.grupo_id = ?
         AND (
-            a.email LIKE 'tutora.%' 
-            OR a.email LIKE 'tutor.%' 
-            OR a.email LIKE '%@avefp.es'
+            a.email LIKE '%@avefp.es'
             OR a.nombre LIKE '%Inspector%'
             OR a.nombre LIKE '%SEPE%'
             OR a.dni LIKE 'e25%'
             OR a.dni LIKE 'e24%'
-            OR a.email IN (SELECT email FROM usuarios WHERE email IS NOT NULL AND email != '' AND rol_id IN (SELECT id FROM roles WHERE nombre LIKE '%Tutor%' OR nombre LIKE '%Docente%' OR nombre LIKE '%Formador%' OR nombre LIKE '%Profesor%' OR id = 4))
-            OR a.id IN (SELECT COALESCE(tutor_id, 0) FROM grupos WHERE id = ? UNION SELECT COALESCE(tutor_id_2, 0) FROM grupos WHERE id = ? UNION SELECT COALESCE(tutor_reserva_id, 0) FROM grupos WHERE id = ?)
         )
-    ")->execute([$grupo_id, $grupo_id, $grupo_id, $grupo_id]);
+    ")->execute([$grupo_id]);
 } catch (Exception $e) {}
 
-// Obtener alumnos matriculados reales (excluyendo a tutores e inspectores)
-$matriculados = $pdo->prepare("SELECT m.id as matricula_id, m.estado as matricula_estado, m.fecha_comunicacion, m.envio_claves, m.fecha_claves, a.* 
+// Auto-sanación columna fecha_abandono si no existe aún
+try {
+    $colsM = $pdo->query("SHOW COLUMNS FROM matriculas LIKE 'fecha_abandono'")->fetchAll();
+    if (empty($colsM)) {
+        $pdo->exec("ALTER TABLE matriculas ADD COLUMN `fecha_abandono` DATE DEFAULT NULL");
+    }
+} catch (Exception $e) {}
+
+// Obtener alumnos matriculados reales (incluye tutores que cursan como alumnos; excluye inspectores/SEPE)
+$matriculados = $pdo->prepare("SELECT m.id as matricula_id, m.estado as matricula_estado, m.fecha_abandono, m.fecha_comunicacion, m.envio_claves, m.fecha_claves, a.* 
                                FROM matriculas m 
                                JOIN alumnos a ON m.alumno_id = a.id 
                                WHERE m.grupo_id = ? 
-                               AND a.email NOT LIKE 'tutora.%'
-                               AND a.email NOT LIKE 'tutor.%'
                                AND a.email NOT LIKE '%@avefp.es'
                                AND a.nombre NOT LIKE '%Inspector%'
                                AND a.nombre NOT LIKE '%SEPE%'
                                AND a.dni NOT LIKE 'e25%'
                                AND a.dni NOT LIKE 'e24%'
-                               ORDER BY (CASE WHEN UPPER(m.estado) = 'BAJA' THEN 1 ELSE 0 END) ASC, a.nombre ASC");
+                               ORDER BY (CASE WHEN UPPER(TRIM(m.estado)) IN ('BAJA', 'BAJA POR COLOCACIÓN', 'ABANDONO', 'CANCELADA', 'ANULADA') THEN 1 ELSE 0 END) ASC, a.nombre ASC, a.primer_apellido ASC, a.segundo_apellido ASC");
 $matriculados->execute([$grupo_id]);
 $alumnos = $matriculados->fetchAll();
 
 $cntInscritos = 0;
 $cntBajas = 0;
+$cntAbandonos = 0;
+$cntFinalizados = 0;
 $cntClavesEnviadas = 0;
 $ultimaFechaClaves = null;
 
 foreach ($alumnos as $al_c) {
-    if (strtoupper($al_c['matricula_estado'] ?? '') === 'BAJA') {
+    $est_upper = strtoupper(trim((string)($al_c['matricula_estado'] ?? '')));
+    if (in_array($est_upper, ['BAJA', 'BAJA POR COLOCACIÓN', 'CANCELADA', 'ANULADA'])) {
         $cntBajas++;
+    } elseif ($est_upper === 'ABANDONO') {
+        $cntAbandonos++;
     } else {
         $cntInscritos++;
+        if (in_array($est_upper, ['FINALIZADO', 'FINALIZADA', 'FINALIZADO SOBRANTE'])) {
+            $cntFinalizados++;
+        }
         if (!empty($al_c['envio_claves'])) {
             $cntClavesEnviadas++;
             if (!empty($al_c['fecha_claves'])) {
@@ -551,84 +745,103 @@ foreach ($alumnos as $al_c) {
                 <span style="color: #64748b; font-weight: 700; font-size: 0.75rem; text-transform: uppercase;">Gestión de Matrículas</span>
                 <h1 style="margin: 5px 0;"><?= htmlspecialchars($accion['titulo']) ?></h1>
                 <p style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                    <span>
-                        Grupo: <strong style="color: #0284c7; font-size: 1.05rem;"><?= htmlspecialchars($grupo_full['numero_grupo'] ? 'Grupo ' . $grupo_full['numero_grupo'] : 'Grupo ID ' . $grupo_id) ?></strong> (ID: <strong><?= $grupo_id ?></strong>) 
-                        | Modalidad: <strong><?= $accion['modalidad'] ?></strong>
-                        <?php if (!empty($grupo_full['fecha_inicio'])): ?>
-                            | Fechas: <strong><?= date('d/m/Y', strtotime($grupo_full['fecha_inicio'])) ?> - <?= date('d/m/Y', strtotime($grupo_full['fecha_fin'])) ?></strong>
-                        <?php endif; ?>
-                    </span>
-                    <?php if ($cntClavesEnviadas > 0): ?>
-                        <span style="background: #dcfce7; color: #15803d; border: 1px solid #86efac; padding: 2px 10px; border-radius: 20px; font-weight: 700; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 5px;" title="Claves enviadas a <?= $cntClavesEnviadas ?> de <?= $cntInscritos ?> alumnos inscritos">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                            Claves Enviadas (<?= $cntClavesEnviadas ?>/<?= $cntInscritos ?>)<?= $ultimaFechaClaves ? ' - ' . date('d/m/Y', strtotime($ultimaFechaClaves)) : '' ?>
+                    <?php if ($is_view_pendientes): ?>
+                        <span style="background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; padding: 4px 12px; border-radius: 20px; font-weight: 700; font-size: 0.85rem; display: inline-flex; align-items: center; gap: 6px;">
+                            📋 <strong>Alumnos Inscritos en la Acción Formativa (Sin Grupo / Pendientes de Confirmar Documentación)</strong>
                         </span>
+                        <span style="font-size: 0.85rem; color: #64748b;">Modalidad: <strong><?= $accion['modalidad'] ?></strong></span>
                     <?php else: ?>
-                        <span style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a; padding: 2px 10px; border-radius: 20px; font-weight: 700; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 5px;">
-                            ✉️ Claves pendientes
+                        <span>
+                            Grupo: <strong style="color: #0284c7; font-size: 1.05rem;"><?= htmlspecialchars($grupo_full['numero_grupo'] ? 'Grupo ' . $grupo_full['numero_grupo'] : 'Grupo ID ' . $grupo_id) ?></strong> (ID: <strong><?= $grupo_id ?></strong>) 
+                            | Modalidad: <strong><?= $accion['modalidad'] ?></strong>
+                            <?php if (!empty($grupo_full['fecha_inicio'])): ?>
+                                | Fechas: <strong><?= date('d/m/Y', strtotime($grupo_full['fecha_inicio'])) ?> - <?= date('d/m/Y', strtotime($grupo_full['fecha_fin'])) ?></strong>
+                            <?php endif; ?>
                         </span>
+                        <?php if ($cntClavesEnviadas > 0): ?>
+                            <span style="background: #dcfce7; color: #15803d; border: 1px solid #86efac; padding: 2px 10px; border-radius: 20px; font-weight: 700; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 5px;" title="Claves enviadas a <?= $cntClavesEnviadas ?> de <?= $cntInscritos ?> alumnos inscritos">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                                Claves Enviadas (<?= $cntClavesEnviadas ?>/<?= $cntInscritos ?>)<?= $ultimaFechaClaves ? ' - ' . date('d/m/Y', strtotime($ultimaFechaClaves)) : '' ?>
+                            </span>
+                        <?php else: ?>
+                            <span style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a; padding: 2px 10px; border-radius: 20px; font-weight: 700; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 5px;">
+                                ✉️ Claves pendientes
+                            </span>
+                        <?php endif; ?>
                     <?php endif; ?>
                 </p>
-                <?php if (count($todos_grupos) > 1): ?>
-                    <div style="display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap;">
-                        <span style="font-size: 0.8rem; font-weight: 700; color: #64748b; text-transform: uppercase;">Grupos:</span>
-                        <?php foreach ($todos_grupos as $tg): ?>
-                            <?php 
-                                $isActiveG = ((int)$tg['id'] === (int)$grupo_id);
-                                $stmtCountM = $pdo->prepare("SELECT COUNT(*) FROM matriculas WHERE grupo_id = ?");
-                                $stmtCountM->execute([$tg['id']]);
-                                $countM = (int)$stmtCountM->fetchColumn();
-                            ?>
-                            <a href="gestion_matriculas.php?af_id=<?= $af_id ?>&grupo_id=<?= $tg['id'] ?>" 
-                               style="text-decoration: none; padding: 5px 12px; border-radius: 8px; font-size: 0.85rem; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; transition: all 0.2s; <?= $isActiveG ? 'background: #0284c7; color: white; box-shadow: 0 2px 8px rgba(2,132,199,0.35);' : 'background: #e2e8f0; color: #334155;' ?>">
-                                📁 Grupo <?= htmlspecialchars($tg['numero_grupo'] ?: $tg['id']) ?>
-                                <span style="font-size: 0.75rem; padding: 1px 7px; border-radius: 12px; <?= $isActiveG ? 'background: rgba(255,255,255,0.25); color: white;' : 'background: #cbd5e1; color: #475569;' ?>">
-                                    <?= $countM ?> alum.
-                                </span>
-                            </a>
-                        <?php endforeach; ?>
+
+                <div style="display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap;">
+                    <span style="font-size: 0.8rem; font-weight: 700; color: #64748b; text-transform: uppercase;">Grupos / Estado:</span>
+                    <?php foreach ($todos_grupos as $tg): ?>
+                        <?php 
+                            $isActiveG = (!$is_view_pendientes && (int)$tg['id'] === (int)$grupo_id);
+                            $stmtCountM = $pdo->prepare("SELECT COUNT(*) FROM matriculas WHERE grupo_id = ? AND (estado IS NULL OR UPPER(estado) != 'BAJA')");
+                            $stmtCountM->execute([$tg['id']]);
+                            $countM = (int)$stmtCountM->fetchColumn();
+                        ?>
+                        <a href="gestion_matriculas.php?af_id=<?= $af_id ?>&grupo_id=<?= $tg['id'] ?>" 
+                           style="text-decoration: none; padding: 5px 12px; border-radius: 8px; font-size: 0.85rem; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; transition: all 0.2s; <?= $isActiveG ? 'background: #0284c7; color: white; box-shadow: 0 2px 8px rgba(2,132,199,0.35);' : 'background: #e2e8f0; color: #334155;' ?>">
+                            📁 Grupo <?= htmlspecialchars($tg['numero_grupo'] ?: $tg['id']) ?>
+                            <span style="font-size: 0.75rem; padding: 1px 7px; border-radius: 12px; <?= $isActiveG ? 'background: rgba(255,255,255,0.25); color: white;' : 'background: #cbd5e1; color: #475569;' ?>">
+                                <?= $countM ?> alum.
+                            </span>
+                        </a>
+                    <?php endforeach; ?>
+
+                    <a href="gestion_matriculas.php?af_id=<?= $af_id ?>&view=pendientes" 
+                       style="text-decoration: none; padding: 5px 12px; border-radius: 8px; font-size: 0.85rem; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; transition: all 0.2s; <?= $is_view_pendientes ? 'background: #ea580c; color: white; box-shadow: 0 2px 8px rgba(234,88,12,0.35);' : ($cntPendientes > 0 ? 'background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa;' : 'background: #e2e8f0; color: #334155;') ?>">
+                        📋 Sin Grupo (Pendientes Confirmación)
+                        <span style="font-size: 0.75rem; padding: 1px 7px; border-radius: 12px; <?= $is_view_pendientes ? 'background: rgba(255,255,255,0.25); color: white;' : ($cntPendientes > 0 ? 'background: #ea580c; color: white;' : 'background: #cbd5e1; color: #475569;') ?>">
+                            <?= $cntPendientes ?>
+                        </span>
+                    </a>
+
+                    <?php if (!$is_view_pendientes): ?>
                         <a href="relacion_alumnos.php?grupo_id=<?= $grupo_id ?>" style="text-decoration: none; padding: 5px 12px; border-radius: 8px; font-size: 0.85rem; font-weight: 700; background: #10b981; color: white; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 8px rgba(16,185,129,0.3);">
                             📋 Relación Alumnos (Grupo <?= htmlspecialchars($grupo_full['numero_grupo'] ?: $grupo_id) ?>)
                         </a>
-                    </div>
-                <?php endif; ?>
+                    <?php endif; ?>
+                </div>
             </div>
             <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-                <a href="importar_matriculas_rapido.php?af_id=<?= $af_id ?>&grupo_id=<?= $grupo_id ?>" class="btn" style="background: linear-gradient(135deg, #006ce4 0%, #0284c7 100%); color: white; text-decoration: none; padding: 10px 15px; border-radius: 8px; font-weight: 800; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; box-shadow: 0 4px 12px rgba(0, 108, 228, 0.25);">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-                    ⚡ Importación Rápida
-                </a>
-                <?php if (has_permission([ROLE_ADMIN])): ?>
-                    <a href="papelera.php" class="btn" style="background: #ef4444; color: white; text-decoration:none; padding: 10px 15px; border-radius:8px; font-weight:700; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem;">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-                        Papelera
+                <?php if (!$is_view_pendientes): ?>
+                    <a href="importar_matriculas_rapido.php?af_id=<?= $af_id ?>&grupo_id=<?= $grupo_id ?>" class="btn" style="background: linear-gradient(135deg, #006ce4 0%, #0284c7 100%); color: white; text-decoration: none; padding: 10px 15px; border-radius: 8px; font-weight: 800; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; box-shadow: 0 4px 12px rgba(0, 108, 228, 0.25);">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                        ⚡ Importación Rápida
                     </a>
-                <?php endif; ?>
-                <button id="btnSyncMoodle" onclick="syncMoodle(<?= $af_id ?>)" class="btn btn-primary" style="background: #ea580c; border: none; font-size: 0.85rem; padding: 10px 15px; border-radius: 8px;">
-                    🚀 Volcar al Aula Virtual
-                </button>
-                <?php if (!empty($alumnos)): ?>
-                    <a href="exportar_fundae_alta_xml.php?grupo_id=<?= $grupo_id ?>" target="_blank" class="btn" style="background: #f59e0b; color: white; border: none; font-weight: 700; padding: 10px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; text-decoration: none;">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>
-                        Alta FUNDAE (XML)
-                    </a>
-                    <a href="pdf_contactos_fundae.php?grupo_id=<?= $grupo_id ?>" target="_blank" class="btn" style="background: #ef4444; color: white; border: none; font-weight: 700; padding: 10px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; text-decoration: none;">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="M12 18v-6"></path><path d="M9 15l3 3 3-3"></path></svg>
-                        Contactos FUNDAE (PDF)
-                    </a>
-                    <?php if ($cntClavesEnviadas > 0 && $cntClavesEnviadas >= $cntInscritos): ?>
-                        <button type="button" onclick="openMassKeysModal()" class="btn" style="background: #10b981; color: white; border: none; font-weight: 700; padding: 10px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; box-shadow: 0 2px 8px rgba(16,185,129,0.35);" title="Claves ya enviadas a los <?= $cntClavesEnviadas ?> alumnos inscritos. Clic para realizar un reenvío.">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                            Claves Masivas Enviadas (<?= $cntClavesEnviadas ?>/<?= $cntInscritos ?>)
-                        </button>
-                    <?php elseif ($cntClavesEnviadas > 0): ?>
-                        <button type="button" onclick="openMassKeysModal()" class="btn" style="background: #0284c7; color: white; border: none; font-weight: 700; padding: 10px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem;" title="Claves enviadas a <?= $cntClavesEnviadas ?> de <?= $cntInscritos ?> alumnos">
-                            📨 Envío Masivo Claves (<?= $cntClavesEnviadas ?>/<?= $cntInscritos ?>)
-                        </button>
-                    <?php else: ?>
-                        <button type="button" onclick="openMassKeysModal()" class="btn" style="background: #0284c7; color: white; border: none; font-weight: 700; padding: 10px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem;">
-                            📨 Envío Masivo Claves
-                        </button>
+                    <?php if (has_permission([ROLE_ADMIN])): ?>
+                        <a href="papelera.php" class="btn" style="background: #ef4444; color: white; text-decoration:none; padding: 10px 15px; border-radius:8px; font-weight:700; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem;">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                            Papelera
+                        </a>
+                    <?php endif; ?>
+                    <button id="btnSyncMoodle" onclick="syncMoodle(<?= $af_id ?>, <?= $grupo_id ?>)" class="btn btn-primary" style="background: #ea580c; border: none; font-size: 0.85rem; padding: 10px 15px; border-radius: 8px;">
+                        🚀 Volcar al Aula Virtual
+                    </button>
+                    <?php if (!empty($alumnos)): ?>
+                        <a href="exportar_fundae_alta_xml.php?grupo_id=<?= $grupo_id ?>" target="_blank" class="btn" style="background: #f59e0b; color: white; border: none; font-weight: 700; padding: 10px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; text-decoration: none;">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>
+                            Alta FUNDAE (XML)
+                        </a>
+                        <a href="pdf_contactos_fundae.php?grupo_id=<?= $grupo_id ?>" target="_blank" class="btn" style="background: #ef4444; color: white; border: none; font-weight: 700; padding: 10px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; text-decoration: none;">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="M12 18v-6"></path><path d="M9 15l3 3 3-3"></path></svg>
+                            Contactos FUNDAE (PDF)
+                        </a>
+                        <?php if ($cntClavesEnviadas > 0 && $cntClavesEnviadas >= $cntInscritos): ?>
+                            <button type="button" onclick="openMassKeysModal()" class="btn" style="background: #10b981; color: white; border: none; font-weight: 700; padding: 10px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; box-shadow: 0 2px 8px rgba(16,185,129,0.35);" title="Claves ya enviadas a los <?= $cntClavesEnviadas ?> alumnos inscritos. Clic para realizar un reenvío.">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                                Claves Masivas Enviadas (<?= $cntClavesEnviadas ?>/<?= $cntInscritos ?>)
+                            </button>
+                        <?php elseif ($cntClavesEnviadas > 0): ?>
+                            <button type="button" onclick="openMassKeysModal()" class="btn" style="background: #0284c7; color: white; border: none; font-weight: 700; padding: 10px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem;" title="Claves enviadas a <?= $cntClavesEnviadas ?> de <?= $cntInscritos ?> alumnos">
+                                📨 Envío Masivo Claves (<?= $cntClavesEnviadas ?>/<?= $cntInscritos ?>)
+                            </button>
+                        <?php else: ?>
+                            <button type="button" onclick="openMassKeysModal()" class="btn" style="background: #0284c7; color: white; border: none; font-weight: 700; padding: 10px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem;">
+                                📨 Envío Masivo Claves
+                            </button>
+                        <?php endif; ?>
                     <?php endif; ?>
                 <?php endif; ?>
                 <a href="acciones_formativas.php?plan_id=<?= $accion['plan_id'] ?>" class="btn" style="background: #f1f5f9; color: #1e3a8a; text-decoration:none; padding: 10px 15px; border-radius:8px; font-weight:700; font-size: 0.85rem;">Volver</a>
@@ -642,7 +855,22 @@ foreach ($alumnos as $al_c) {
             </div>
         <?php endif; ?>
 
-        <?php if (isset($_GET['success'])): ?>
+        <?php if (isset($_GET['assigned_success'])): ?>
+            <div class="alert alert-success" style="background: #ecfdf5; color: #065f46; border-left: 4px solid #10b981; border: 1px solid #a7f3d0; padding: 12px 20px; border-radius: 8px; margin-bottom: 20px; font-weight: 500; display: flex; align-items: center; gap: 8px;">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink: 0;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+                <span>Alumno asignado con éxito al grupo.</span>
+            </div>
+        <?php elseif (isset($_GET['unassigned_success'])): ?>
+            <div class="alert alert-success" style="background: #fff7ed; color: #9a3412; border-left: 4px solid #ea580c; border: 1px solid #fed7aa; padding: 12px 20px; border-radius: 8px; margin-bottom: 20px; font-weight: 500; display: flex; align-items: center; gap: 8px;">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink: 0;"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>
+                <span>Alumno quitado del grupo. Ahora se encuentra en la lista de inscritos pendientes de confirmar de esta Acción Formativa.</span>
+            </div>
+        <?php elseif (isset($_GET['success_pending'])): ?>
+            <div class="alert alert-success" style="background: #eff6ff; color: #1e40af; border-left: 4px solid #3b82f6; border: 1px solid #bfdbfe; padding: 12px 20px; border-radius: 8px; margin-bottom: 20px; font-weight: 500; display: flex; align-items: center; gap: 8px;">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink: 0;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+                <span>Alumno inscrito en la Acción Formativa correctamente (Sin grupo asignado, pendiente de confirmación y documentación).</span>
+            </div>
+        <?php elseif (isset($_GET['success'])): ?>
             <div class="alert alert-success" style="background: #ecfdf5; color: #065f46; border-left: 4px solid #10b981; border: 1px solid #a7f3d0; padding: 12px 20px; border-radius: 8px; margin-bottom: 20px; font-weight: 500; display: flex; align-items: center; gap: 8px;">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink: 0;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
                 <span>Alumno matriculado correctamente.</span>
@@ -655,7 +883,7 @@ foreach ($alumnos as $al_c) {
         <?php elseif (isset($_GET['removed']) && !isset($_GET['error'])): ?>
             <?php
             $moodle_status = $_GET['moodle_status'] ?? '';
-            $removed_msg = 'Matrícula eliminada correctamente de este curso. El alumno se mantiene en la Intranet.';
+            $removed_msg = 'Inscripción eliminada correctamente. El alumno se mantiene en la Intranet.';
             if ($moodle_status === 'success') {
                 $removed_msg .= ' También se desmatriculó al alumno de Moodle con éxito.';
             } elseif ($moodle_status === 'missing_ids') {
@@ -683,140 +911,271 @@ foreach ($alumnos as $al_c) {
         <?php endif; ?>
 
         <div class="gestion-container">
-            <div class="enrolled-section">
-                <h2 style="font-size: 1.1rem; margin-bottom: 20px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                    Alumnos Matriculados 
-                    <span class="badge-count"><?= $cntInscritos ?> Inscritos</span>
-                    <?php if ($cntBajas > 0): ?>
-                        <span class="badge-count" style="background: #dc2626;"><?= $cntBajas ?> Bajas</span>
-                    <?php endif; ?>
-                    <?php if ($cntClavesEnviadas > 0): ?>
-                        <span class="badge-count" style="background: #10b981; display: inline-flex; align-items: center; gap: 4px;" title="Claves de acceso enviadas por correo electrónico">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                            Claves Enviadas (<?= $cntClavesEnviadas ?>/<?= $cntInscritos ?>)
-                        </span>
-                    <?php else: ?>
-                        <span class="badge-count" style="background: #f59e0b;" title="Aún no se ha realizado el envío masivo de claves para este grupo">
-                            ✉️ Claves Pendientes
-                        </span>
-                    <?php endif; ?>
-                </h2>
-                
-                <?php if (empty($alumnos)): ?>
-                    <div style="padding: 40px; text-align: center; background: white; border-radius: 16px; border: 2px dashed #e2e8f0; color: #94a3b8;">
-                        No hay alumnos matriculados en este curso todavía.
+            <?php if ($is_view_pendientes): ?>
+                <div class="enrolled-section">
+                    <h2 style="font-size: 1.1rem; margin-bottom: 20px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        Alumnos Inscritos en la Acción Formativa 
+                        <span class="badge-count" style="background: #ea580c;"><?= $cntPendientes ?> Pendientes de Confirmar / Asignar Grupo</span>
+                    </h2>
+                    
+                    <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-left: 4px solid #3b82f6; padding: 12px 18px; border-radius: 8px; margin-bottom: 20px; font-size: 0.85rem; color: #1e40af; display: flex; align-items: center; gap: 10px;">
+                        <span style="font-size: 1.3rem;">ℹ️</span>
+                        <span>Estos alumnos están inscritos en la Acción Formativa pero aún <strong>no forman parte de ningún grupo</strong>. Una vez confirmen su participación y envíen la documentación requerida (DNI, Nómina, Anexo 1), selecciona el grupo correspondiente y pulsa <strong>Asignar a Grupo</strong>.</span>
                     </div>
-                <?php else: ?>
-                    <?php foreach($alumnos as $a): 
-                        $isBaja = (strtoupper($a['matricula_estado'] ?? '') === 'BAJA');
-                    ?>
-                        <div class="student-card" style="<?= $isBaja ? 'background: #fef2f2; border: 2px solid #ef4444; flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 16px; position: relative;' : '' ?>">
-                            <?php if ($isBaja): ?>
-                                <div style="background: #dc2626; color: white; font-weight: 800; font-size: 0.78rem; padding: 6px 12px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; text-transform: uppercase; letter-spacing: 0.5px; box-shadow: 0 2px 5px rgba(220,38,38,0.2);">
-                                    <span style="display: flex; align-items: center; gap: 6px;">
-                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>
-                                        DADO DE BAJA EN EL CURSO (Comunicado al principio del curso)
-                                    </span>
-                                    <span style="font-size: 0.7rem; font-weight: 600; opacity: 0.95; background: rgba(0,0,0,0.2); padding: 2px 8px; border-radius: 4px;">Desmatriculado de Moodle</span>
-                                </div>
-                            <?php endif; ?>
 
-                            <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                    <?php if (empty($alumnos_pendientes)): ?>
+                        <div style="padding: 40px; text-align: center; background: white; border-radius: 16px; border: 2px dashed #e2e8f0; color: #94a3b8;">
+                            No hay alumnos pendientes de asignar a grupo en esta Acción Formativa.
+                        </div>
+                    <?php else: ?>
+                        <?php foreach ($alumnos_pendientes as $ap): ?>
+                            <div class="student-card" style="display: flex; justify-content: space-between; align-items: center; padding: 16px; background: white; border-radius: 12px; border: 1px solid #fed7aa; margin-bottom: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.03);">
                                 <div>
-                                    <div style="font-weight: 700; color: <?= $isBaja ? '#991b1b' : '#1e293b' ?>; font-size: 0.95rem;">
-                                        <a href="ficha_alumno.php?id=<?= $a['id'] ?>" target="_blank" style="color: <?= $isBaja ? '#991b1b' : '#1e293b' ?>; text-decoration: none; transition: color 0.2s;" onmouseover="this.style.color='#2563eb'" onmouseout="this.style.color='<?= $isBaja ? '#991b1b' : '#1e293b' ?>'" title="Abrir ficha del alumno para ver y modificar datos">
-                                            <?= htmlspecialchars($a['nombre'] . ' ' . ($a['primer_apellido'] ?? '') . ' ' . ($a['segundo_apellido'] ?? '')) ?>
+                                    <div style="font-weight: 700; color: #1e293b; font-size: 0.95rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                        <a href="ficha_alumno.php?id=<?= $ap['alumno_id'] ?>" target="_blank" style="color: #1e293b; text-decoration: none;" onmouseover="this.style.color='#2563eb'" onmouseout="this.style.color='#1e293b'" title="Abrir ficha del alumno">
+                                            <?= htmlspecialchars($ap['nombre'] . ' ' . ($ap['primer_apellido'] ?? '') . ' ' . ($ap['segundo_apellido'] ?? '')) ?>
                                         </a>
-                                        <?php if (!empty($a['moodle_user_id'])): ?>
-                                            <span style="font-size: 0.72rem; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 2px 7px; border-radius: 6px; margin-left: 6px; font-weight: 700; display: inline-flex; align-items: center; gap: 3px;" title="ID Moodle: <?= $a['moodle_user_id'] ?> | Usuario: <?= htmlspecialchars($a['plat_usuario'] ?? '') ?>">
-                                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                                                Moodle
-                                            </span>
-                                        <?php endif; ?>
-                                        <?php if (!empty($a['envio_claves'])): ?>
-                                            <span style="font-size: 0.72rem; background: #dcfce7; color: #15803d; border: 1px solid #86efac; padding: 2px 7px; border-radius: 6px; margin-left: 6px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;" title="Claves de acceso enviadas por correo el <?= !empty($a['fecha_claves']) ? date('d/m/Y', strtotime($a['fecha_claves'])) : '' ?>">
-                                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                                                Claves Enviadas <?= !empty($a['fecha_claves']) ? '(' . date('d/m/Y', strtotime($a['fecha_claves'])) . ')' : '' ?>
-                                            </span>
-                                        <?php else: ?>
-                                            <span style="font-size: 0.72rem; background: #fef3c7; color: #b45309; border: 1px solid #fde68a; padding: 2px 7px; border-radius: 6px; margin-left: 6px; font-weight: 700; display: inline-flex; align-items: center; gap: 3px;" title="Claves de acceso aún no enviadas a este alumno">
-                                                ✉️ Pendiente Claves
+                                        <span style="font-size: 0.72rem; background: #fef3c7; color: #b45309; border: 1px solid #fde68a; padding: 2px 8px; border-radius: 6px; font-weight: 700;">
+                                            📋 Sin Grupo / Pendiente Confirmación
+                                        </span>
+                                        <?php if (!empty($ap['empresa_nombre'])): ?>
+                                            <span style="font-size: 0.72rem; background: #f1f5f9; color: #475569; padding: 2px 7px; border-radius: 6px; font-weight: 600;">
+                                                🏢 <?= htmlspecialchars($ap['empresa_nombre']) ?><?= !empty($ap['empresa_cif']) ? ' (' . htmlspecialchars($ap['empresa_cif']) . ')' : '' ?>
                                             </span>
                                         <?php endif; ?>
                                     </div>
-                                    <small style="color: <?= $isBaja ? '#b91c1c' : '#64748b' ?>; font-weight: 600;"><?= htmlspecialchars($a['dni']) ?> | <?= htmlspecialchars($a['email']) ?></small>
-                                </div>
-                                <div style="display: flex; gap: 8px; align-items: center;">
-                                    <?php if ($isBaja): ?>
-                                        <a href="?af_id=<?= $af_id ?>&grupo_id=<?= $grupo_id ?>&reactivar_id=<?= $a['matricula_id'] ?>" 
-                                           onclick="return confirm('¿Reactivar alumno y volver a matricularlo en el curso de Moodle?')"
-                                           style="background: #10b981; color: white; padding: 6px 12px; border-radius: 8px; font-weight: 700; font-size: 0.78rem; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;"
-                                           title="Reactivar y matricular de nuevo en Moodle">
-                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
-                                            Reactivar
-                                        </a>
-                                        
-                                        <a href="?af_id=<?= $af_id ?>&grupo_id=<?= $grupo_id ?>&remove_id=<?= $a['matricula_id'] ?>&permanent=1" 
-                                           onclick="return confirm('¿Enviar esta matrícula a la Papelera y eliminarla del listado definitivo de la Intranet?')"
-                                           style="color: #991b1b; padding: 6px; border-radius: 8px; transition: background 0.2s; display: inline-flex; align-items: center; justify-content: center;"
-                                           title="Eliminar definitivamente (Papelera)">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-                                        </a>
-                                    <?php else: ?>
-                                        <!-- Volcar Alumno Individual a Moodle -->
-                                        <button type="button" 
-                                                id="btnSyncInd_<?= $a['id'] ?>"
-                                                onclick="syncMoodleAlumno(<?= $af_id ?>, <?= $grupo_id ?>, <?= $a['id'] ?>, <?= $a['matricula_id'] ?>, <?= htmlspecialchars(json_encode($a['nombre'] . ' ' . ($a['primer_apellido'] ?? ''))) ?>)" 
-                                                style="background: #fff7ed; color: #c2410c; border: 1px solid #ffedd5; padding: 5px 10px; border-radius: 8px; font-weight: 700; font-size: 0.78rem; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; transition: all 0.2s;" 
-                                                onmouseover="this.style.background='#ffedd5'; this.style.borderColor='#fed7aa';" 
-                                                onmouseout="this.style.background='#fff7ed'; this.style.borderColor='#ffedd5';" 
-                                                title="<?= !empty($a['moodle_user_id']) ? 'Re-sincronizar este alumno individualmente en Moodle' : 'Volcar este alumno al Aula Virtual (Moodle)' ?>">
-                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-                                            <?= !empty($a['moodle_user_id']) ? 'Sincronizar Moodle' : 'Volcar a Moodle' ?>
-                                        </button>
-
-                                        <!-- Editar Ficha Alumno -->
-                                        <a href="ficha_alumno.php?id=<?= $a['id'] ?>" target="_blank" style="color: #6366f1; padding: 6px; border-radius: 8px; transition: background 0.2s; display: inline-flex; align-items: center; justify-content: center; text-decoration: none;" title="Editar Ficha del Alumno">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
-                                        </a>
-
-                                        <!-- Enviar Claves Individual -->
+                                    <div style="margin-top: 4px; font-size: 0.8rem; color: #64748b; display: flex; gap: 15px; flex-wrap: wrap;">
+                                        <span><strong>DNI:</strong> <?= htmlspecialchars($ap['dni']) ?></span>
+                                        <?php if (!empty($ap['email'])): ?>
+                                            <span><strong>Email:</strong> <?= htmlspecialchars($ap['email']) ?></span>
+                                        <?php endif; ?>
                                         <?php 
-                                        $hasKeysSent = !empty($a['envio_claves']);
-                                        $keysDateStr = !empty($a['fecha_claves']) ? date('d/m/Y', strtotime($a['fecha_claves'])) : '';
-                                        $keysTitle = $hasKeysSent ? "Claves ya enviadas el {$keysDateStr}. Clic para reenviar." : "Enviar Claves de Acceso por correo";
-                                        ?>
-                                        <button type="button" 
-                                                onclick="openSingleKeysModal(<?= $a['matricula_id'] ?>, <?= htmlspecialchars(json_encode($a['nombre'] . ' ' . ($a['primer_apellido'] ?? '') . ' ' . ($a['segundo_apellido'] ?? ''))) ?>, <?= htmlspecialchars(json_encode($a['email'])) ?>, <?= htmlspecialchars(json_encode($a['plat_usuario'] ?? '')) ?>, <?= htmlspecialchars(json_encode($a['plat_clave'] ?? '')) ?>, <?= htmlspecialchars(json_encode($a['dni'] ?? '')) ?>)" 
-                                                style="background: <?= $hasKeysSent ? '#ecfdf5' : 'none' ?>; border: <?= $hasKeysSent ? '1px solid #a7f3d0' : 'none' ?>; border-radius: 6px; cursor: pointer; color: <?= $hasKeysSent ? '#059669' : '#0284c7' ?>; padding: 5px 7px; display: inline-flex; align-items: center; justify-content: center; gap: 3px;" 
-                                                title="<?= htmlspecialchars($keysTitle) ?>">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
-                                            <?php if ($hasKeysSent): ?>
-                                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                                            <?php endif; ?>
+                                        $telAp = $ap['telefono'] ?: $ap['telefono_empresa'] ?: '';
+                                        if ($telAp): ?>
+                                            <span><strong>Tel:</strong> <?= htmlspecialchars($telAp) ?></span>
+                                        <?php endif; ?>
+                                        <?php if (!empty($ap['fecha_matricula'])): ?>
+                                            <span><strong>Inscrito:</strong> <?= date('d/m/Y', strtotime($ap['fecha_matricula'])) ?></span>
+                                        <?php endif; ?>
+                                    </div>
+                                    <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center; font-size: 0.75rem; flex-wrap: wrap;">
+                                        <span style="font-weight: 700; color: #475569;">Documentación:</span>
+                                        <span style="background: <?= !empty($ap['dni_entregado']) ? '#dcfce7' : '#fee2e2' ?>; color: <?= !empty($ap['dni_entregado']) ? '#166534' : '#991b1b' ?>; padding: 2px 7px; border-radius: 4px; font-weight: 700; border: 1px solid <?= !empty($ap['dni_entregado']) ? '#86efac' : '#fca5a5' ?>;">
+                                            <?= !empty($ap['dni_entregado']) ? '✅ DNI' : '❌ DNI' ?>
+                                        </span>
+                                        <span style="background: <?= ($ap['anexo1_entregado'] === 'SI' || $ap['anexo1_entregado'] == 1) ? '#dcfce7' : '#fee2e2' ?>; color: <?= ($ap['anexo1_entregado'] === 'SI' || $ap['anexo1_entregado'] == 1) ? '#166534' : '#991b1b' ?>; padding: 2px 7px; border-radius: 4px; font-weight: 700; border: 1px solid <?= ($ap['anexo1_entregado'] === 'SI' || $ap['anexo1_entregado'] == 1) ? '#86efac' : '#fca5a5' ?>;">
+                                            <?= ($ap['anexo1_entregado'] === 'SI' || $ap['anexo1_entregado'] == 1) ? '✅ Anexo 1' : '❌ Anexo 1' ?>
+                                        </span>
+                                        <span style="background: <?= !empty($ap['nomina_entregada']) ? '#dcfce7' : '#fee2e2' ?>; color: <?= !empty($ap['nomina_entregada']) ? '#166534' : '#991b1b' ?>; padding: 2px 7px; border-radius: 4px; font-weight: 700; border: 1px solid <?= !empty($ap['nomina_entregada']) ? '#86efac' : '#fca5a5' ?>;">
+                                            <?= !empty($ap['nomina_entregada']) ? '✅ Nómina/Justif.' : '❌ Nómina/Justif.' ?>
+                                        </span>
+                                    </div>
+                                </div>
+                                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                                    <!-- Formulario Asignar a Grupo -->
+                                    <form method="POST" style="margin: 0; display: inline-flex; align-items: center; gap: 6px;">
+                                        <input type="hidden" name="action_asignar_grupo" value="1">
+                                        <input type="hidden" name="matricula_id" value="<?= $ap['matricula_id'] ?>">
+                                        <select name="assign_grupo_id" style="padding: 7px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.82rem; font-weight: 600; background: #f8fafc; font-family: inherit;">
+                                            <?php foreach ($todos_grupos as $gOption): ?>
+                                                <option value="<?= $gOption['id'] ?>">📁 Grupo <?= htmlspecialchars($gOption['numero_grupo'] ?: $gOption['id']) ?><?= !empty($gOption['fecha_inicio']) ? ' (' . date('d/m/Y', strtotime($gOption['fecha_inicio'])) . ' - ' . date('d/m/Y', strtotime($gOption['fecha_fin'])) . ')' : '' ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                        <button type="submit" class="btn" style="background: #0284c7; color: white; border: none; padding: 7px 14px; border-radius: 6px; font-weight: 700; font-size: 0.82rem; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; box-shadow: 0 2px 6px rgba(2,132,199,0.25);">
+                                            ✅ Asignar a Grupo
                                         </button>
-                                        
-                                        <!-- Dar de Baja de Moodle y Marcar con Franja Roja -->
-                                        <a href="?af_id=<?= $af_id ?>&grupo_id=<?= $grupo_id ?>&remove_id=<?= $a['matricula_id'] ?>" 
-                                           onclick="return confirm('¿Dar de baja a este alumno del curso en Moodle? El alumno se desmatriculará de Moodle y se mostrará marcado con la franja roja en el listado.')"
-                                           style="color: #ef4444; padding: 6px; border-radius: 8px; transition: background 0.2s; display: inline-flex; align-items: center; justify-content: center;"
-                                           title="Dar de baja de este curso">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                                        </a>
-                                    <?php endif; ?>
+                                    </form>
+
+                                    <!-- Ver / Subir Documentación en Ficha -->
+                                    <a href="ficha_alumno.php?id=<?= $ap['alumno_id'] ?>&tab=documentacion" target="_blank" style="background: #2563eb; color: white; border: none; padding: 7px 14px; border-radius: 6px; font-weight: 700; font-size: 0.8rem; text-decoration: none; display: inline-flex; align-items: center; gap: 5px; box-shadow: 0 2px 6px rgba(37,99,235,0.25);" title="Ver o subir documentos para formalizar la admisión">
+                                        📁 Subir Documentación
+                                    </a>
+
+                                    <!-- Eliminar de Pendientes -->
+                                    <a href="?af_id=<?= $af_id ?>&view=pendientes&remove_pending_id=<?= $ap['matricula_id'] ?>" 
+                                       onclick="return confirm('¿Eliminar la preinscripción de este alumno en esta Acción Formativa?')"
+                                       style="color: #ef4444; padding: 6px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; text-decoration: none;"
+                                       title="Eliminar preinscripción">
+                                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                                    </a>
                                 </div>
                             </div>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </div>
+            <?php else: ?>
+                <div class="enrolled-section">
+                    <?php if ($cntPendientes > 0): ?>
+                        <div style="background: #fff7ed; border: 1px solid #fed7aa; border-left: 4px solid #ea580c; padding: 12px 18px; border-radius: 10px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; gap: 15px; box-shadow: 0 2px 6px rgba(234,88,12,0.06);">
+                            <div style="display: flex; align-items: center; gap: 10px; color: #9a3412; font-size: 0.88rem; font-weight: 600;">
+                                <span style="font-size: 1.3rem;">📋</span>
+                                <span>Hay <strong><?= $cntPendientes ?></strong> alumno(s) inscritos en esta Acción Formativa pendientes de confirmar y asignar a grupo.</span>
+                            </div>
+                            <a href="gestion_matriculas.php?af_id=<?= $af_id ?>&view=pendientes" style="background: #ea580c; color: white; text-decoration: none; padding: 6px 14px; border-radius: 6px; font-weight: 700; font-size: 0.8rem; white-space: nowrap; box-shadow: 0 2px 6px rgba(234,88,12,0.25);">
+                                Ver <?= $cntPendientes ?> Pendientes →
+                            </a>
                         </div>
-                    <?php endforeach; ?>
-                <?php endif; ?>
-            </div>
+                    <?php endif; ?>
+
+                    <h2 style="font-size: 1.1rem; margin-bottom: 20px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        Alumnos Matriculados 
+                        <span class="badge-count"><?= $cntInscritos ?> Activos</span>
+                        <?php if ($cntFinalizados > 0): ?>
+                            <span class="badge-count" style="background: #0284c7;"><?= $cntFinalizados ?> Finalizados</span>
+                        <?php endif; ?>
+                        <?php if ($cntAbandonos > 0): ?>
+                            <span class="badge-count" style="background: #ea580c;"><?= $cntAbandonos ?> Abandonos</span>
+                        <?php endif; ?>
+                        <?php if ($cntBajas > 0): ?>
+                            <span class="badge-count" style="background: #dc2626;"><?= $cntBajas ?> Bajas</span>
+                        <?php endif; ?>
+                        <?php if ($cntClavesEnviadas > 0): ?>
+                            <span class="badge-count" style="background: #10b981; display: inline-flex; align-items: center; gap: 4px;" title="Claves de acceso enviadas por correo electrónico">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                                Claves Enviadas (<?= $cntClavesEnviadas ?>/<?= $cntInscritos ?>)
+                            </span>
+                        <?php else: ?>
+                            <span class="badge-count" style="background: #f59e0b;" title="Aún no se ha realizado el envío masivo de claves para este grupo">
+                                ✉️ Claves Pendientes
+                            </span>
+                        <?php endif; ?>
+                    </h2>
+                    
+                    <?php if (empty($alumnos)): ?>
+                        <div style="padding: 40px; text-align: center; background: white; border-radius: 16px; border: 2px dashed #e2e8f0; color: #94a3b8;">
+                            No hay alumnos matriculados en este curso todavía.
+                        </div>
+                    <?php else: ?>
+                        <?php foreach($alumnos as $a): 
+                            $est_raw = trim((string)($a['matricula_estado'] ?? 'Inscrito'));
+                            $est_up = strtoupper($est_raw);
+                            $isBaja = in_array($est_up, ['BAJA', 'BAJA POR COLOCACIÓN', 'CANCELADA', 'ANULADA']);
+                            $isAbandono = ($est_up === 'ABANDONO');
+                            $isFinalizado = in_array($est_up, ['FINALIZADO', 'FINALIZADA', 'FINALIZADO SOBRANTE']);
+                            $fechaAbanFmt = (!empty($a['fecha_abandono']) && $a['fecha_abandono'] !== '0000-00-00') ? date('d/m/Y', strtotime($a['fecha_abandono'])) : '';
+                        ?>
+                            <div class="student-card" style="<?= ($isBaja || $isAbandono) ? 'background: #fef2f2; border: 2px solid ' . ($isAbandono ? '#f97316' : '#ef4444') . '; flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 16px; position: relative;' : ($isFinalizado ? 'background: #f0fdf4; border: 1px solid #86efac;' : '') ?>">
+                                <?php if ($isBaja || $isAbandono): ?>
+                                    <div style="background: <?= $isAbandono ? '#ea580c' : '#dc2626' ?>; color: white; font-weight: 800; font-size: 0.78rem; padding: 6px 12px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; text-transform: uppercase; letter-spacing: 0.5px; box-shadow: 0 2px 5px rgba(220,38,38,0.2);">
+                                        <span style="display: flex; align-items: center; gap: 6px;">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>
+                                            <?= $isAbandono ? 'ABANDONO DEL CURSO' : 'DADO DE BAJA EN EL CURSO (' . htmlspecialchars($est_raw) . ')' ?><?= $fechaAbanFmt ? ' - Fecha: ' . $fechaAbanFmt : '' ?>
+                                        </span>
+                                        <span style="font-size: 0.7rem; font-weight: 600; opacity: 0.95; background: rgba(0,0,0,0.2); padding: 2px 8px; border-radius: 4px;"><?= htmlspecialchars($est_raw) ?></span>
+                                    </div>
+                                <?php endif; ?>
+
+                                <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                                    <div>
+                                        <div style="font-weight: 700; color: <?= ($isBaja || $isAbandono) ? '#991b1b' : '#1e293b' ?>; font-size: 0.95rem;">
+                                            <a href="ficha_alumno.php?id=<?= $a['id'] ?>" target="_blank" style="color: <?= ($isBaja || $isAbandono) ? '#991b1b' : '#1e293b' ?>; text-decoration: none; transition: color 0.2s;" onmouseover="this.style.color='#2563eb'" onmouseout="this.style.color='<?= ($isBaja || $isAbandono) ? '#991b1b' : '#1e293b' ?>'" title="Abrir ficha del alumno para ver y modificar datos">
+                                                <?= htmlspecialchars($a['nombre'] . ' ' . ($a['primer_apellido'] ?? '') . ' ' . ($a['segundo_apellido'] ?? '')) ?>
+                                            </a>
+                                            <a href="ficha_matricula.php?id=<?= $a['matricula_id'] ?>&active_tab=tab-curso" style="font-size: 0.72rem; background: <?= $isFinalizado ? '#dcfce7' : (($isBaja || $isAbandono) ? '#fee2e2' : '#f1f5f9') ?>; color: <?= $isFinalizado ? '#166534' : (($isBaja || $isAbandono) ? '#991b1b' : '#334155') ?>; border: 1px solid <?= $isFinalizado ? '#86efac' : (($isBaja || $isAbandono) ? '#fca5a5' : '#cbd5e1') ?>; padding: 2px 8px; border-radius: 6px; margin-left: 6px; font-weight: 700; text-decoration: none; display: inline-flex; align-items: center; gap: 3px;" title="Clic para cambiar estado de la matrícula (Finalizado, Abandono, Baja...)">
+                                                <?= $isFinalizado ? '🎓 ' : (($isBaja || $isAbandono) ? '⚠️ ' : '📌 ') ?><?= htmlspecialchars($est_raw) ?>
+                                            </a>
+                                            <?php if (!empty($a['moodle_user_id'])): ?>
+                                                <span style="font-size: 0.72rem; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 2px 7px; border-radius: 6px; margin-left: 6px; font-weight: 700; display: inline-flex; align-items: center; gap: 3px;" title="ID Moodle: <?= $a['moodle_user_id'] ?> | Usuario: <?= htmlspecialchars($a['plat_usuario'] ?? '') ?>">
+                                                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                                                    Moodle
+                                                </span>
+                                            <?php endif; ?>
+                                            <?php if (!empty($a['envio_claves'])): ?>
+                                                <span style="font-size: 0.72rem; background: #dcfce7; color: #15803d; border: 1px solid #86efac; padding: 2px 7px; border-radius: 6px; margin-left: 6px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;" title="Claves de acceso enviadas por correo el <?= !empty($a['fecha_claves']) ? date('d/m/Y', strtotime($a['fecha_claves'])) : '' ?>">
+                                                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                                                    Claves Enviadas <?= !empty($a['fecha_claves']) ? '(' . date('d/m/Y', strtotime($a['fecha_claves'])) . ')' : '' ?>
+                                                </span>
+                                            <?php else: ?>
+                                                <span style="font-size: 0.72rem; background: #fef3c7; color: #b45309; border: 1px solid #fde68a; padding: 2px 7px; border-radius: 6px; margin-left: 6px; font-weight: 700; display: inline-flex; align-items: center; gap: 3px;" title="Claves de acceso aún no enviadas a este alumno">
+                                                    ✉️ Pendiente Claves
+                                                </span>
+                                            <?php endif; ?>
+                                        </div>
+                                        <small style="color: <?= ($isBaja || $isAbandono) ? '#b91c1c' : '#64748b' ?>; font-weight: 600;"><?= htmlspecialchars($a['dni']) ?> | <?= htmlspecialchars($a['email']) ?></small>
+                                    </div>
+                                    <div style="display: flex; gap: 8px; align-items: center;">
+                                        <?php if ($isBaja || $isAbandono): ?>
+                                            <a href="ficha_matricula.php?id=<?= $a['matricula_id'] ?>&active_tab=tab-curso" style="color: #6366f1; padding: 6px; border-radius: 8px; transition: background 0.2s; display: inline-flex; align-items: center; justify-content: center; text-decoration: none;" title="Editar Matrícula / Estado Curso">
+                                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+                                            </a>
+                                            <a href="?af_id=<?= $af_id ?>&grupo_id=<?= $grupo_id ?>&reactivar_id=<?= $a['matricula_id'] ?>" 
+                                               onclick="return confirm('¿Reactivar alumno y volver a matricularlo en el curso de Moodle?')"
+                                               style="background: #10b981; color: white; padding: 6px 12px; border-radius: 8px; font-weight: 700; font-size: 0.78rem; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;"
+                                               title="Reactivar y matricular de nuevo en Moodle">
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+                                                Reactivar
+                                            </a>
+                                            
+                                            <a href="?af_id=<?= $af_id ?>&grupo_id=<?= $grupo_id ?>&remove_id=<?= $a['matricula_id'] ?>&permanent=1" 
+                                               onclick="return confirm('¿Enviar esta matrícula a la Papelera y eliminarla del listado definitivo de la Intranet?')"
+                                               style="color: #991b1b; padding: 6px; border-radius: 8px; transition: background 0.2s; display: inline-flex; align-items: center; justify-content: center;"
+                                               title="Eliminar definitivamente (Papelera)">
+                                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                                            </a>
+                                        <?php else: ?>
+                                            <!-- Volcar Alumno Individual a Moodle -->
+                                            <button type="button" 
+                                                    id="btnSyncInd_<?= $a['id'] ?>"
+                                                    onclick="syncMoodleAlumno(<?= $af_id ?>, <?= $grupo_id ?>, <?= $a['id'] ?>, <?= $a['matricula_id'] ?>, <?= htmlspecialchars(json_encode($a['nombre'] . ' ' . ($a['primer_apellido'] ?? ''))) ?>)" 
+                                                    style="background: #fff7ed; color: #c2410c; border: 1px solid #ffedd5; padding: 5px 10px; border-radius: 8px; font-weight: 700; font-size: 0.78rem; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; transition: all 0.2s;" 
+                                                    onmouseover="this.style.background='#ffedd5'; this.style.borderColor='#fed7aa';" 
+                                                    onmouseout="this.style.background='#fff7ed'; this.style.borderColor='#ffedd5';" 
+                                                    title="<?= !empty($a['moodle_user_id']) ? 'Re-sincronizar este alumno individualmente en Moodle' : 'Volcar este alumno al Aula Virtual (Moodle)' ?>">
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                                                <?= !empty($a['moodle_user_id']) ? 'Sincronizar Moodle' : 'Volcar a Moodle' ?>
+                                            </button>
+
+                                            <!-- Editar Matrícula (Estado Curso, Seguimiento, Doc...) -->
+                                            <a href="ficha_matricula.php?id=<?= $a['matricula_id'] ?>&active_tab=tab-curso" style="color: #6366f1; padding: 6px; border-radius: 8px; transition: background 0.2s; display: inline-flex; align-items: center; justify-content: center; text-decoration: none;" title="Editar Matrícula / Estado del Curso (Finalizado, Abandono, Baja...)">
+                                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+                                            </a>
+
+                                            <!-- Enviar Claves Individual -->
+                                            <?php 
+                                            $hasKeysSent = !empty($a['envio_claves']);
+                                            $keysDateStr = !empty($a['fecha_claves']) ? date('d/m/Y', strtotime($a['fecha_claves'])) : '';
+                                            $keysTitle = $hasKeysSent ? "Claves ya enviadas el {$keysDateStr}. Clic para reenviar." : "Enviar Claves de Acceso por correo";
+                                            ?>
+                                            <button type="button" 
+                                                    onclick="openSingleKeysModal(<?= $a['matricula_id'] ?>, <?= htmlspecialchars(json_encode($a['nombre'] . ' ' . ($a['primer_apellido'] ?? '') . ' ' . ($a['segundo_apellido'] ?? ''))) ?>, <?= htmlspecialchars(json_encode($a['email'])) ?>, <?= htmlspecialchars(json_encode($a['plat_usuario'] ?? '')) ?>, <?= htmlspecialchars(json_encode($a['plat_clave'] ?? '')) ?>, <?= htmlspecialchars(json_encode($a['dni'] ?? '')) ?>)" 
+                                                    style="background: <?= $hasKeysSent ? '#ecfdf5' : 'none' ?>; border: <?= $hasKeysSent ? '1px solid #a7f3d0' : 'none' ?>; border-radius: 6px; cursor: pointer; color: <?= $hasKeysSent ? '#059669' : '#0284c7' ?>; padding: 5px 7px; display: inline-flex; align-items: center; justify-content: center; gap: 3px;" 
+                                                    title="<?= htmlspecialchars($keysTitle) ?>">
+                                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
+                                                <?php if ($hasKeysSent): ?>
+                                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                                                <?php endif; ?>
+                                            </button>
+
+                                            <!-- Quitar del Grupo y pasar a Pendiente en Acción Formativa -->
+                                            <a href="?af_id=<?= $af_id ?>&grupo_id=<?= $grupo_id ?>&desasignar_id=<?= $a['matricula_id'] ?>" 
+                                               onclick="return confirm('¿Quitar a este alumno del Grupo <?= htmlspecialchars($grupo_full['numero_grupo'] ?: $grupo_id) ?> y devolverlo a Inscritos Pendientes de Confirmar en la Acción Formativa?')"
+                                               style="color: #ea580c; padding: 6px; border-radius: 8px; transition: background 0.2s; display: inline-flex; align-items: center; justify-content: center;"
+                                               title="Quitar del Grupo y devolver a Pendientes de Confirmar">
+                                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>
+                                            </a>
+                                            
+                                            <!-- Dar de Baja de Moodle y Marcar con Franja Roja -->
+                                            <a href="?af_id=<?= $af_id ?>&grupo_id=<?= $grupo_id ?>&remove_id=<?= $a['matricula_id'] ?>" 
+                                               onclick="return confirm('¿Dar de baja a este alumno del curso en Moodle? El alumno se desmatriculará de Moodle y se mostrará marcado con la franja roja en el listado.')"
+                                               style="color: #ef4444; padding: 6px; border-radius: 8px; transition: background 0.2s; display: inline-flex; align-items: center; justify-content: center;"
+                                               title="Dar de baja de este curso">
+                                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                                            </a>
+                                        <?php endif; ?>
+                                    </div>
+                                </div>
+                            </div>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </div>
+            <?php endif; ?>
 
             <div class="add-section">
                     <!-- Formulario de Búsqueda -->
                     <div id="searchFormContainer" style="margin-bottom: 25px;">
                         <div class="form-group" style="margin-bottom: 15px; position: relative;">
-                            <label style="font-size: 0.8rem; font-weight: 700; color: #1e3a8a;">DNI:</label>
-                            <input type="text" id="searchDni" class="form-control" placeholder="Ej: 12345678X" style="width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #e2e8f0;" autocomplete="off">
+                            <label style="font-size: 0.8rem; font-weight: 700; color: #1e3a8a;">DNI o Teléfono:</label>
+                            <input type="text" id="searchDni" class="form-control" placeholder="Ej: 12345678X o 612345678" style="width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #e2e8f0;" autocomplete="off">
                             <div id="dniAutocomplete" class="search-results"></div>
                         </div>
                         <div class="form-group" style="margin-bottom: 20px; position: relative;">
@@ -831,7 +1190,7 @@ foreach ($alumnos as $al_c) {
                         <div style="margin-top: 12px;">
                             <button type="button" onclick="openNewStudentModal()" class="btn" style="width: 100%; padding: 11px; border-radius: 8px; background: #059669; color: white; border: none; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 0.85rem; cursor: pointer;">
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                                + Crear Nuevo Alumno y Matricular
+                                + Crear Nuevo Alumno e Inscribir
                             </button>
                         </div>
                     </div>
@@ -846,8 +1205,19 @@ foreach ($alumnos as $al_c) {
                         
                         <form id="addForm" method="POST">
                             <input type="hidden" name="add_alumno_id" id="selectedAlumnoId">
+                            
+                            <div style="margin-bottom: 15px; text-align: left;">
+                                <label style="font-size: 0.78rem; font-weight: 700; color: #1e3a8a; display: block; margin-bottom: 4px;">Asignar a Grupo:</label>
+                                <select name="target_grupo_id" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.85rem; font-family: inherit;">
+                                    <option value="" selected>📋 Sin grupo (Pendiente Documentación)</option>
+                                    <?php foreach ($todos_grupos as $gOpt): ?>
+                                        <option value="<?= $gOpt['id'] ?>">📁 Grupo <?= htmlspecialchars($gOpt['numero_grupo'] ?: $gOpt['id']) ?><?= !empty($gOpt['fecha_inicio']) ? ' (' . date('d/m/Y', strtotime($gOpt['fecha_inicio'])) . ' - ' . date('d/m/Y', strtotime($gOpt['fecha_fin'])) . ')' : '' ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+
                             <button type="submit" class="btn btn-primary" style="width: 100%; padding: 12px; border-radius: 8px; background: #059669; border: none; font-weight: 700;">
-                                ✅ Matricular Alumno
+                                ✅ Inscribir Alumno
                             </button>
                         </form>
                         
@@ -859,7 +1229,7 @@ foreach ($alumnos as $al_c) {
                     <div id="noResultsMsg" style="display: none; background: #fee2e2; color: #b91c1c; padding: 15px; border-radius: 12px; border: 1px solid #fecaca; margin-bottom: 20px; font-size: 0.85rem; text-align: center;">
                         <div style="font-weight: 600; margin-bottom: 8px;">❌ No se encontró ningún alumno con esos datos.</div>
                         <button type="button" onclick="openNewStudentModal()" style="background: #b91c1c; color: white; border: none; padding: 7px 14px; border-radius: 6px; font-weight: 700; font-size: 0.8rem; cursor: pointer;">
-                            + Dar de Alta y Matricular Nuevo
+                            + Dar de Alta e Inscribir Nuevo
                         </button>
                     </div>
 
@@ -867,42 +1237,51 @@ foreach ($alumnos as $al_c) {
                         <strong>Instrucciones:</strong> Escribe en cualquiera de los campos anteriores para activar la búsqueda predictiva o pulsa en <em>Crear Nuevo Alumno</em> si no está registrado.
                     </div>
 
-                    <!-- Personal del Grupo (Tutores y SEPE Inspector) -->
-                    <div style="background: white; padding: 20px; border-radius: 12px; border: 1px solid #e2e8f0; margin-bottom: 25px; box-shadow: 0 4px 10px rgba(0,0,0,0.02);">
-                        <h3 style="font-size: 0.95rem; font-weight: 700; color: #1e3a8a; margin-top: 0; margin-bottom: 15px; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px; text-transform: uppercase; letter-spacing: 0.5px;">👨‍🏫 Personal del Grupo</h3>
-                        <form method="POST" action="">
-                            <input type="hidden" name="action_save_personal" value="1">
-                            
-                            <div style="margin-bottom: 12px; text-align: left;">
-                                <label style="font-size: 0.78rem; font-weight: 700; color: #475569; text-transform: uppercase; display: block; margin-bottom: 6px;">Tutor del Curso:</label>
-                                <select name="tutor_id" class="form-control" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.85rem; font-family: inherit;">
-                                    <option value="">-- Sin asignar --</option>
-                                    <?php foreach ($tutores as $t): ?>
-                                        <option value="<?= $t['id'] ?>" <?= ($grupo_full['tutor_id'] ?? '') == $t['id'] ? 'selected' : '' ?>><?= htmlspecialchars($t['nombre']) ?></option>
-                                    <?php endforeach; ?>
-                                </select>
-                            </div>
-
-                            <div style="border-top: 1px solid #f1f5f9; margin-top: 15px; padding-top: 10px; margin-bottom: 15px; text-align: left;">
-                                <label style="font-size: 0.78rem; font-weight: 700; color: #475569; text-transform: uppercase; display: block; margin-bottom: 5px;">🕵️‍♂️ Inspector SEPE (Usuario Gestor):</label>
+                    <?php if (!$is_view_pendientes): ?>
+                        <!-- Personal del Grupo (Tutores y SEPE Inspector) -->
+                        <div style="background: white; padding: 20px; border-radius: 12px; border: 1px solid #e2e8f0; margin-bottom: 25px; box-shadow: 0 4px 10px rgba(0,0,0,0.02);">
+                            <h3 style="font-size: 0.95rem; font-weight: 700; color: #1e3a8a; margin-top: 0; margin-bottom: 15px; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px; text-transform: uppercase; letter-spacing: 0.5px;">👨‍🏫 Personal del Grupo</h3>
+                            <form method="POST" action="">
+                                <input type="hidden" name="action_save_personal" value="1">
                                 
-                                <div style="display: flex; gap: 8px; margin-bottom: 8px;">
-                                    <div style="flex: 1;">
-                                        <span style="font-size: 0.7rem; font-weight: 600; color: #64748b;">Usuario:</span>
-                                        <input type="text" name="usuario_gestor" class="form-control" value="<?= htmlspecialchars($grupo_full['usuario_gestor'] ?? '') ?>" placeholder="Ej: inspector_sepe" style="width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.8rem; font-family: inherit;">
-                                    </div>
-                                    <div style="flex: 1;">
-                                        <span style="font-size: 0.7rem; font-weight: 600; color: #64748b;">Contraseña:</span>
-                                        <input type="text" name="contrasena_gestor" class="form-control" value="<?= htmlspecialchars($grupo_full['contrasena_gestor'] ?? '') ?>" placeholder="Clave..." style="width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.8rem; font-family: inherit;">
+                                <div style="margin-bottom: 12px; text-align: left;">
+                                    <label style="font-size: 0.78rem; font-weight: 700; color: #475569; text-transform: uppercase; display: block; margin-bottom: 6px;">Tutor del Curso:</label>
+                                    <select name="tutor_id" class="form-control" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.85rem; font-family: inherit;">
+                                        <option value="">-- Sin asignar --</option>
+                                        <?php foreach ($tutores as $t): ?>
+                                            <option value="<?= $t['id'] ?>" <?= ($grupo_full['tutor_id'] ?? '') == $t['id'] ? 'selected' : '' ?>><?= htmlspecialchars($t['nombre']) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+
+                                <div style="border-top: 1px solid #f1f5f9; margin-top: 15px; padding-top: 10px; margin-bottom: 15px; text-align: left;">
+                                    <label style="font-size: 0.78rem; font-weight: 700; color: #475569; text-transform: uppercase; display: block; margin-bottom: 5px;">🕵️‍♂️ Inspector SEPE (Usuario Gestor):</label>
+                                    
+                                    <div style="display: flex; gap: 8px; margin-bottom: 8px;">
+                                        <div style="flex: 1;">
+                                            <span style="font-size: 0.7rem; font-weight: 600; color: #64748b;">Usuario:</span>
+                                            <input type="text" name="usuario_gestor" class="form-control" value="<?= htmlspecialchars($grupo_full['usuario_gestor'] ?? '') ?>" placeholder="Ej: inspector_sepe" style="width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.8rem; font-family: inherit;">
+                                        </div>
+                                        <div style="flex: 1;">
+                                            <span style="font-size: 0.7rem; font-weight: 600; color: #64748b;">Contraseña:</span>
+                                            <input type="text" name="contrasena_gestor" class="form-control" value="<?= htmlspecialchars($grupo_full['contrasena_gestor'] ?? '') ?>" placeholder="Clave..." style="width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.8rem; font-family: inherit;">
+                                        </div>
                                     </div>
                                 </div>
-                            </div>
-                            
-                            <button type="submit" class="btn" style="width: 100%; padding: 12px; border-radius: 8px; background: #ea580c; color: white; border: none; font-weight: 700; font-size: 0.85rem; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; transition: all 0.2s;">
-                                💾 Guardar y Matricular Personal
-                            </button>
-                        </form>
-                    </div>
+                                
+                                <button type="submit" class="btn" style="width: 100%; padding: 12px; border-radius: 8px; background: #ea580c; color: white; border: none; font-weight: 700; font-size: 0.85rem; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; transition: all 0.2s;">
+                                    💾 Guardar y Matricular Personal
+                                </button>
+                            </form>
+                        </div>
+                    <?php else: ?>
+                        <div style="background: white; padding: 20px; border-radius: 12px; border: 1px solid #e2e8f0; margin-bottom: 25px; box-shadow: 0 4px 10px rgba(0,0,0,0.02);">
+                            <h3 style="font-size: 0.95rem; font-weight: 700; color: #1e3a8a; margin-top: 0; margin-bottom: 10px; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px; text-transform: uppercase;">📋 Preinscripciones</h3>
+                            <p style="font-size: 0.8rem; color: #64748b; line-height: 1.5; margin: 0;">
+                                Los alumnos de esta sección están inscritos en la Acción Formativa pero aún no tienen grupo. Al dar de alta nuevos alumnos desde este panel, quedarán guardados como pendientes hasta que confirmen su documentación.
+                            </p>
+                        </div>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
@@ -953,7 +1332,12 @@ function setupAutocomplete(inputEl, resultsEl, type) {
                             item.className = 'search-item';
                             
                             let fullName = `${a.nombre} ${a.primer_apellido || ''}`.trim();
-                            item.textContent = `${fullName} (${a.dni})`;
+                            let extra = a.dni ? ` (${a.dni})` : '';
+                            let tel = a.telefono || a.telefono_empresa || '';
+                            if (tel) {
+                                extra += ` - 📞 ${tel}`;
+                            }
+                            item.textContent = `${fullName}${extra}`;
                             
                             item.addEventListener('click', function() {
                                 selectStudent(a);
@@ -983,7 +1367,8 @@ function setupAutocomplete(inputEl, resultsEl, type) {
 
 function selectStudent(a) {
     foundName.innerText = `${a.nombre} ${a.primer_apellido || ''}`;
-    foundDni.innerText = `DNI: ${a.dni}`;
+    let tel = a.telefono || a.telefono_empresa || '';
+    foundDni.innerText = `DNI: ${a.dni || 'N/A'}` + (tel ? ` | Tel: ${tel}` : '');
     selectedIdInput.value = a.id;
     
     resultArea.style.display = 'block';
@@ -1041,7 +1426,7 @@ function resetSearch() {
     nombreAutocomplete.innerHTML = '';
 }
 
-function syncMoodle(afId) {
+function syncMoodle(afId, grupoId) {
     const btn = document.getElementById('btnSyncMoodle');
     const originalText = btn ? btn.innerHTML : '';
     
@@ -1051,7 +1436,7 @@ function syncMoodle(afId) {
         btn.style.opacity = '0.7';
     }
     
-    fetch(`api_sync_moodle.php?id=${afId}`)
+    fetch(`api_sync_moodle.php?id=${afId}&grupo_id=${grupoId}`)
         .then(response => {
             return response.text().then(text => {
                 try {
@@ -1070,10 +1455,10 @@ function syncMoodle(afId) {
             
             if (data.success) {
                 alert('✅ Sincronización exitosa:\n\n' + data.message);
-                window.location.href = `gestion_matriculas.php?af_id=${afId}&success_sync=1&sync_msg=${encodeURIComponent(data.message)}`;
+                window.location.href = `gestion_matriculas.php?af_id=${afId}&grupo_id=${grupoId}&success_sync=1&sync_msg=${encodeURIComponent(data.message)}`;
             } else {
                 alert('❌ Error al sincronizar con Moodle:\n\n' + data.error);
-                window.location.href = `gestion_matriculas.php?af_id=${afId}&error=${encodeURIComponent(data.error)}`;
+                window.location.href = `gestion_matriculas.php?af_id=${afId}&grupo_id=${grupoId}&error=${encodeURIComponent(data.error)}`;
             }
         })
         .catch(err => {
@@ -1187,7 +1572,7 @@ function closeNewStudentModal() {
                 </div>
             </div>
             
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; text-align: left;">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; text-align: left;">
                 <div>
                     <label style="font-size: 0.78rem; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Email:</label>
                     <input type="email" name="new_email" placeholder="alumno@correo.com" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-family: inherit; font-size: 0.9rem;">
@@ -1198,9 +1583,31 @@ function closeNewStudentModal() {
                 </div>
             </div>
             
+            <div style="display: grid; grid-template-columns: 1.5fr 1fr; gap: 12px; margin-bottom: 20px; text-align: left;">
+                <div>
+                    <label style="font-size: 0.78rem; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Empresa:</label>
+                    <input type="text" name="new_empresa_nombre" placeholder="Nombre o Razón Social..." style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-family: inherit; font-size: 0.9rem;">
+                </div>
+                <div>
+                    <label style="font-size: 0.78rem; font-weight: 700; color: #1e3a8a; display: block; margin-bottom: 4px;">CIF Empresa:</label>
+                    <input type="text" name="new_empresa_cif" placeholder="Ej: B12345678" maxlength="20" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-family: inherit; font-size: 0.9rem; font-weight: 700; text-transform: uppercase;">
+                </div>
+            </div>
+            
+            <div style="margin-bottom: 20px; text-align: left; background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #e2e8f0;">
+                <label style="font-size: 0.8rem; font-weight: 700; color: #1e3a8a; display: block; margin-bottom: 4px;">Asignación de Grupo:</label>
+                <select name="target_grupo_id" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-family: inherit; font-size: 0.88rem; background: white; font-weight: 600;">
+                    <option value="" selected>📋 Sin grupo (Inscribir en Acción Formativa - Pendiente de Confirmar Documentación)</option>
+                    <?php foreach ($todos_grupos as $g_opt): ?>
+                        <option value="<?= $g_opt['id'] ?>">📁 Grupo <?= htmlspecialchars($g_opt['numero_grupo'] ?: $g_opt['id']) ?><?= !empty($g_opt['fecha_inicio']) ? ' (' . date('d/m/Y', strtotime($g_opt['fecha_inicio'])) . ' - ' . date('d/m/Y', strtotime($g_opt['fecha_fin'])) . ')' : '' ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <small style="color: #64748b; font-size: 0.75rem; display: block; margin-top: 4px;">Por defecto se inscribe en la Acción Formativa. Una vez envíe y confirme la documentación, podrás asignarlo al grupo con un solo clic.</small>
+            </div>
+            
             <div style="display: flex; justify-content: flex-end; gap: 10px;">
                 <button type="button" onclick="closeNewStudentModal()" style="padding: 9px 16px; background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; border-radius: 8px; font-weight: 600; cursor: pointer;">Cancelar</button>
-                <button type="submit" style="padding: 9px 20px; background: #059669; color: white; border: none; border-radius: 8px; font-weight: 700; cursor: pointer;">💾 Guardar y Matricular</button>
+                <button type="submit" style="padding: 9px 20px; background: #059669; color: white; border: none; border-radius: 8px; font-weight: 700; cursor: pointer;">💾 Guardar e Inscribir Alumno</button>
             </div>
         </form>
     </div>

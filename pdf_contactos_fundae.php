@@ -38,8 +38,6 @@ $stmtAlumnos = $pdo->prepare("
     JOIN alumnos a ON m.alumno_id = a.id
     WHERE m.grupo_id = ?
       AND (m.estado IS NULL OR (UPPER(m.estado) != 'BAJA' AND UPPER(m.estado) != 'CANCELADA'))
-      AND a.email NOT LIKE 'tutora.%'
-      AND a.email NOT LIKE 'tutor.%'
       AND a.email NOT LIKE '%@avefp.es'
       AND a.nombre NOT LIKE '%Inspector%'
       AND a.nombre NOT LIKE '%SEPE%'

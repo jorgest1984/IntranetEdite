@@ -1,5 +1,6 @@
 <?php
 require_once 'includes/auth.php';
+require_permission([ROLE_ADMIN, ROLE_COORD, ROLE_ADMINISTRATIVO]);
 
 // Configuración de la red Wi-Fi
 $ssid = 'MARS_DIGITAL';

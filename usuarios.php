@@ -92,8 +92,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
             $id = intval($_POST['user_id']);
             $status = intval($_POST['status']);
             
-            // Evitar desactivarse a sí mismo
-            if ($id == $_SESSION['user_id']) {
+            // Evitar desactivarse a sí mismo o tocar al administrador principal
+            if (is_protected_superadmin_target($id, $pdo)) {
+                audit_log($pdo, 'INTENTO_BLOQUEADO_ADMIN', 'usuarios', $id, null, ['accion_intentada' => 'toggle_status', 'nuevo_estado' => $status]);
+                $error = "Acceso denegado: nadie puede modificar el estado del administrador principal.";
+            } elseif ($id == $_SESSION['user_id']) {
                 $error = "No puedes desactivar tu propia cuenta de administrador.";
             } else {
                 $stmt = $pdo->prepare("UPDATE usuarios SET activo = ? WHERE id = ?");
@@ -111,8 +114,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
         } else {
             $id = intval($_POST['user_id']);
             
-            // Evitar borrarse a sí mismo
-            if ($id == $_SESSION['user_id']) {
+            // Evitar borrarse a sí mismo o borrar al administrador principal
+            if (is_protected_superadmin_target($id, $pdo)) {
+                audit_log($pdo, 'INTENTO_BLOQUEADO_ADMIN', 'usuarios', $id, null, ['accion_intentada' => 'delete']);
+                $error = "Acceso denegado: nadie puede eliminar la cuenta del administrador principal.";
+            } elseif ($id == $_SESSION['user_id']) {
                 $error = "No puedes borrar tu propia cuenta de administrador.";
             } else {
                 try {
@@ -274,7 +280,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
                 $error = "Acceso denegado. Solo los administradores pueden suplantar usuarios.";
             } else {
                 $id = intval($_POST['user_id']);
-                if ($id != $_SESSION['user_id']) {
+                if (is_protected_superadmin_target($id, $pdo)) {
+                    audit_log($pdo, 'INTENTO_BLOQUEADO_ADMIN', 'usuarios', $id, null, ['accion_intentada' => 'impersonate']);
+                    $error = "Acceso denegado: nadie puede acceder/suplantar la cuenta del administrador principal.";
+                } elseif ($id != $_SESSION['user_id']) {
                     $_SESSION['impersonator_id'] = $_SESSION['user_id'];
                     $stmt = $pdo->prepare("SELECT u.*, r.nombre as rol_nombre FROM usuarios u JOIN roles r ON u.rol_id = r.id WHERE u.id = ? AND u.activo = 1");
                     $stmt->execute([$id]);
@@ -304,7 +313,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
         // Modificar Email de Usuario
         if ($_POST['action'] == 'update_email') {
             $user_id = intval($_POST['user_id']);
-            if (!$is_admin && $user_id !== $current_user_id) {
+            if (is_protected_superadmin_target($user_id, $pdo)) {
+                audit_log($pdo, 'INTENTO_BLOQUEADO_ADMIN', 'usuarios', $user_id, null, ['accion_intentada' => 'update_email', 'email' => trim($_POST['email'] ?? '')]);
+                $error = "Acceso denegado: nadie puede modificar los datos del administrador principal.";
+            } elseif (!$is_admin && $user_id !== $current_user_id) {
                 $error = "Solo puedes modificar tus propios datos personales.";
             } else {
                 $new_email = trim($_POST['email']);
@@ -352,7 +364,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
         // Modificar Datos Personales Completo (Perfil)
         if ($_POST['action'] == 'update_profile') {
             $target_user_id = intval($_POST['user_id'] ?? 0);
-            if (!$is_admin && $target_user_id !== $current_user_id) {
+            if (is_protected_superadmin_target($target_user_id, $pdo)) {
+                audit_log($pdo, 'INTENTO_BLOQUEADO_ADMIN', 'usuarios', $target_user_id, null, ['accion_intentada' => 'update_profile']);
+                $error = "Acceso denegado: nadie puede modificar el perfil ni la contraseña del administrador principal.";
+            } elseif (!$is_admin && $target_user_id !== $current_user_id) {
                 $error = "Acceso denegado. Solo puedes modificar tus propios datos personales.";
             } else {
                 $nombre = trim($_POST['nombre'] ?? '');
@@ -402,6 +417,17 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
                                 if ($target_user_id === $current_user_id) {
                                     $_SESSION['nombre_completo'] = trim($nombre . ' ' . $apellidos);
                                     if (isset($_SESSION['email'])) $_SESSION['email'] = $email;
+                                    if ($pass_updated) {
+                                        try {
+                                            require_once 'includes/TotpHelper.php';
+                                            TotpHelper::ensureSecurityColumns($pdo);
+                                            $pdo->prepare("UPDATE usuarios SET session_version = session_version + 1 WHERE id = ?")->execute([$target_user_id]);
+                                            $stV = $pdo->prepare("SELECT session_version FROM usuarios WHERE id = ? LIMIT 1");
+                                            $stV->execute([$target_user_id]);
+                                            $_SESSION['session_version'] = (int)$stV->fetchColumn();
+                                            session_regenerate_id(true);
+                                        } catch (Throwable $e) {}
+                                    }
                                 }
 
                                 if (!empty($uTarget['moodle_user_id'])) {
@@ -418,7 +444,24 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
                                     } catch (Exception $mEx) {}
                                 }
 
-                                audit_log($pdo, 'USUARIO_DATOS_ACTUALIZADOS', 'usuarios', $target_user_id, null, ['user_id' => $target_user_id]);
+                                $oldAudit = [
+                                    'username' => $uTarget['username'],
+                                    'nombre' => $uTarget['nombre'],
+                                    'apellidos' => $uTarget['apellidos'],
+                                    'dni' => $uTarget['dni'] ?? '',
+                                    'email' => $uTarget['email'],
+                                    'rol_id' => $uTarget['rol_id']
+                                ];
+                                $newAudit = [
+                                    'username' => $uTarget['username'],
+                                    'nombre' => $nombre,
+                                    'apellidos' => $apellidos,
+                                    'dni' => $dni,
+                                    'email' => $email,
+                                    'rol_id' => ($is_admin && isset($_POST['rol_id'])) ? intval($_POST['rol_id']) : $uTarget['rol_id'],
+                                    'password_changed' => $pass_updated
+                                ];
+                                audit_log($pdo, 'USUARIO_DATOS_ACTUALIZADOS', 'usuarios', $target_user_id, $oldAudit, $newAudit);
                                 $success = "Datos personales actualizados correctamente.";
                             }
                         }
@@ -641,37 +684,60 @@ try {
             letter-spacing: 0.5px;
         }
 
+        /* Top synchronized horizontal scrollbar */
+        .table-top-scroll {
+            overflow-x: scroll;
+            overflow-y: hidden;
+            width: 100%;
+            height: 18px;
+            background: #f1f5f9;
+            border-bottom: 1px solid var(--border-gray);
+            box-sizing: border-box;
+        }
+
+        .table-top-scroll-inner {
+            height: 1px;
+            pointer-events: none;
+        }
+
         /* Scroll container for Table View */
         .table-scroll-container {
             overflow-x: auto;
             overflow-y: auto;
-            max-height: calc(100vh - 270px);
+            max-height: calc(100vh - 280px);
             min-height: 300px;
             width: 100%;
+            position: relative;
         }
 
+        .table-top-scroll::-webkit-scrollbar,
         .table-scroll-container::-webkit-scrollbar {
-            width: 8px;
-            height: 8px;
+            width: 14px;
+            height: 14px;
         }
+        .table-top-scroll::-webkit-scrollbar-track,
         .table-scroll-container::-webkit-scrollbar-track {
-            background: #f1f5f9;
+            background: #e2e8f0;
             border-radius: 6px;
         }
+        .table-top-scroll::-webkit-scrollbar-thumb,
         .table-scroll-container::-webkit-scrollbar-thumb {
-            background: #cbd5e1;
+            background: #64748b;
             border-radius: 6px;
-            border: 2px solid #f1f5f9;
+            border: 2px solid #e2e8f0;
+            cursor: grab;
         }
+        .table-top-scroll::-webkit-scrollbar-thumb:hover,
         .table-scroll-container::-webkit-scrollbar-thumb:hover {
-            background: #94a3b8;
+            background: #475569;
         }
 
         /* Premium Table and Rows */
         .premium-table {
             width: 100%;
-            border-collapse: collapse;
-            font-size: 0.925rem;
+            border-collapse: separate;
+            border-spacing: 0;
+            font-size: 0.9rem;
         }
 
         .premium-table th {
@@ -679,7 +745,7 @@ try {
             top: 0;
             z-index: 10;
             text-align: left;
-            padding: 14px 20px;
+            padding: 12px 16px;
             background: #f8fafc;
             color: #475569;
             font-weight: 700;
@@ -688,13 +754,34 @@ try {
             letter-spacing: 0.75px;
             border-bottom: 1px solid var(--border-gray);
             box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+            white-space: nowrap;
         }
 
         .premium-table td {
-            padding: 16px 24px;
+            padding: 12px 16px;
             border-bottom: 1px solid #f1f5f9;
             vertical-align: middle;
+            background-color: #ffffff;
             transition: background-color 0.2s;
+        }
+
+        /* Sticky first column so user identity stays visible when scrolling horizontally to Actions */
+        .premium-table th:first-child {
+            position: sticky;
+            left: 0;
+            z-index: 20;
+            background: #f8fafc;
+            border-right: 1px solid #e2e8f0;
+            box-shadow: 3px 0 6px -2px rgba(15, 23, 42, 0.08);
+        }
+
+        .premium-table td:first-child {
+            position: sticky;
+            left: 0;
+            z-index: 6;
+            background: #ffffff;
+            border-right: 1px solid #f1f5f9;
+            box-shadow: 3px 0 6px -2px rgba(15, 23, 42, 0.06);
         }
 
         .premium-table tr {
@@ -702,6 +789,10 @@ try {
         }
 
         .premium-table tr:hover td {
+            background-color: #eff6ff;
+        }
+
+        .premium-table tr:hover td:first-child {
             background-color: #eff6ff;
         }
 
@@ -1152,6 +1243,10 @@ try {
                 margin-top: 0.5rem !important;
             }
 
+            .table-top-scroll {
+                display: none !important;
+            }
+
             .table-scroll-container {
                 max-height: none !important;
                 overflow: visible !important;
@@ -1215,6 +1310,9 @@ try {
 
             /* Cell 1: Identity & Avatar */
             .premium-table tr.user-row-item td:nth-child(1) {
+                position: static !important;
+                box-shadow: none !important;
+                border-right: none !important;
                 border-bottom: 1px solid #f1f5f9 !important;
                 padding-bottom: 10px !important;
                 margin-bottom: 4px !important;
@@ -1242,18 +1340,8 @@ try {
                 word-break: break-all !important;
             }
 
-            /* Cell 2: Name */
+            /* Cell 2: Role */
             .premium-table tr.user-row-item td:nth-child(2)::before {
-                content: 'Nombre:';
-                font-weight: 700;
-                color: #64748b;
-                font-size: 0.75rem;
-                text-transform: uppercase;
-                letter-spacing: 0.5px;
-            }
-
-            /* Cell 3: Role */
-            .premium-table tr.user-row-item td:nth-child(3)::before {
                 content: 'Rol:';
                 font-weight: 700;
                 color: #64748b;
@@ -1262,8 +1350,8 @@ try {
                 letter-spacing: 0.5px;
             }
 
-            /* Cell 4: Centro */
-            .premium-table tr.user-row-item td:nth-child(4)::before {
+            /* Cell 3: Centro */
+            .premium-table tr.user-row-item td:nth-child(3)::before {
                 content: 'Sede:';
                 font-weight: 700;
                 color: #64748b;
@@ -1272,8 +1360,8 @@ try {
                 letter-spacing: 0.5px;
             }
 
-            /* Cell 5: Estado */
-            .premium-table tr.user-row-item td:nth-child(5)::before {
+            /* Cell 4: Estado */
+            .premium-table tr.user-row-item td:nth-child(4)::before {
                 content: 'Estado:';
                 font-weight: 700;
                 color: #64748b;
@@ -1282,8 +1370,8 @@ try {
                 letter-spacing: 0.5px;
             }
 
-            /* Cell 6: Acciones */
-            .premium-table tr.user-row-item td:nth-child(6) {
+            /* Cell 5: Acciones */
+            .premium-table tr.user-row-item td:nth-child(5) {
                 border-top: 1px solid #f1f5f9 !important;
                 padding-top: 10px !important;
                 margin-top: 6px !important;
@@ -1291,7 +1379,7 @@ try {
                 width: 100% !important;
             }
 
-            .premium-table tr.user-row-item td:nth-child(6) > div {
+            .premium-table tr.user-row-item td:nth-child(5) > div {
                 display: flex !important;
                 flex-wrap: wrap !important;
                 gap: 6px !important;
@@ -1385,6 +1473,9 @@ try {
             </div>
             <?php if ($can_manage_users): ?>
             <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <a href="mi_seguridad.php" class="btn" style="border-radius: 10px; padding: 11px 18px; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; font-weight: 700; display: inline-flex; align-items: center; gap: 8px; text-decoration: none;">
+                    🔐 Mi Seguridad y 2FA
+                </a>
                 <form method="POST" style="margin: 0;" onsubmit="return confirm('¿Escanear y vincular todos los usuarios de la intranet que ya existen en Moodle?');">
                     <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '') ?>">
                     <input type="hidden" name="action" value="sync_all_moodle">
@@ -1568,12 +1659,14 @@ try {
                     <?= $total_users ?> usuarios
                 </div>
             </div>
-            <div class="table-scroll-container">
-                <table class="premium-table" id="usersTable">
+            <div class="table-top-scroll" id="tableTopScroll" title="Desplazamiento horizontal rápido" onscroll="syncFromTopScroll()">
+                <div class="table-top-scroll-inner" id="tableTopScrollInner"></div>
+            </div>
+            <div class="table-scroll-container" id="tableScrollContainer" onscroll="syncFromTableScroll()">
+                <table class="premium-table no-responsive" id="usersTable">
                     <thead>
                     <tr>
                         <th>Identidad Acceso</th>
-                        <th>Nombre y Apellidos</th>
                         <th>Nivel de Acceso</th>
                         <th>Sede / Centro</th>
                         <th>Estado Actual</th>
@@ -1627,8 +1720,9 @@ try {
                                     <?php endif; ?>
                                 </div>
                                 <div class="user-info-text">
-                                    <span class="username"><?= htmlspecialchars($u['username']) ?></span>
-                                    <span class="email" style="display: inline-flex; align-items: center; gap: 4px;">
+                                    <span style="font-weight: 800; color: #1e3a8a; font-size: 0.95rem; line-height: 1.2;"><?= htmlspecialchars($u['nombre'] . ' ' . $u['apellidos']) ?></span>
+                                    <span class="username" style="font-size: 0.82rem; font-weight: 600; color: #334155; margin-top: 2px;">@<?= htmlspecialchars($u['username']) ?></span>
+                                    <span class="email" style="display: inline-flex; align-items: center; gap: 4px; font-size: 0.78rem;">
                                         <?= htmlspecialchars($u['email']) ?>
                                         <button type="button" onclick="openEditEmailModal(<?= $u['id'] ?>, '<?= htmlspecialchars($u['username'], ENT_QUOTES) ?>', '<?= htmlspecialchars($u['email'], ENT_QUOTES) ?>')" style="background: none; border: none; padding: 2px 4px; cursor: pointer; color: #64748b; border-radius: 4px;" title="Editar Email de <?= htmlspecialchars($u['username'], ENT_QUOTES) ?>">
                                             <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
@@ -1637,7 +1731,6 @@ try {
                                 </div>
                             </div>
                         </td>
-                        <td style="font-weight: 600; color: #1e293b;"><?= htmlspecialchars($u['nombre'] . ' ' . $u['apellidos']) ?></td>
                         <td>
                             <span class="badge-premium-pill <?= $badge_class ?>">
                                 <?= htmlspecialchars($u['rol_nombre']) ?>
@@ -1848,7 +1941,56 @@ try {
             table.style.display = 'table';
             noResults.style.display = 'none';
         }
+        syncTopScrollbarWidth();
     }
+
+    // Synchronize top horizontal scrollbar with table container
+    let activeScrollSource = null;
+    let scrollSyncTimer = null;
+
+    function syncFromTopScroll() {
+        if (activeScrollSource && activeScrollSource !== 'top') return;
+        activeScrollSource = 'top';
+        const topScroll = document.getElementById('tableTopScroll');
+        const tableContainer = document.getElementById('tableScrollContainer');
+        if (topScroll && tableContainer) {
+            tableContainer.scrollLeft = topScroll.scrollLeft;
+        }
+        clearTimeout(scrollSyncTimer);
+        scrollSyncTimer = setTimeout(function() { activeScrollSource = null; }, 120);
+    }
+
+    function syncFromTableScroll() {
+        if (activeScrollSource && activeScrollSource !== 'table') return;
+        activeScrollSource = 'table';
+        const topScroll = document.getElementById('tableTopScroll');
+        const tableContainer = document.getElementById('tableScrollContainer');
+        if (topScroll && tableContainer) {
+            topScroll.scrollLeft = tableContainer.scrollLeft;
+        }
+        clearTimeout(scrollSyncTimer);
+        scrollSyncTimer = setTimeout(function() { activeScrollSource = null; }, 120);
+    }
+
+    function syncTopScrollbarWidth() {
+        const topScroll = document.getElementById('tableTopScroll');
+        const topInner = document.getElementById('tableTopScrollInner');
+        const tableContainer = document.getElementById('tableScrollContainer');
+        const table = document.getElementById('usersTable');
+        if (!topScroll || !topInner || !tableContainer || !table) return;
+        topInner.style.width = table.scrollWidth + 'px';
+        topScroll.style.display = (table.scrollWidth > tableContainer.clientWidth && window.innerWidth > 768) ? 'block' : 'none';
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+        const table = document.getElementById('usersTable');
+        syncTopScrollbarWidth();
+        window.addEventListener('load', syncTopScrollbarWidth);
+        window.addEventListener('resize', syncTopScrollbarWidth);
+        if (table && typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(syncTopScrollbarWidth).observe(table);
+        }
+    });
 
     // Modal Operations with smooth backdrop scaling transitions
     function openModal() {
@@ -1872,10 +2014,24 @@ try {
     // Close when clicking outside modal box
     window.onclick = function(event) {
         const overlay = document.getElementById('modalOverlay');
+        const editEmailOverlay = document.getElementById('modalEditEmailOverlay');
+        const sendKeysOverlay = document.getElementById('modalSendUserKeysOverlay');
         if (event.target == overlay) {
             closeModal();
+        } else if (event.target == editEmailOverlay) {
+            closeEditEmailModal();
+        } else if (event.target == sendKeysOverlay) {
+            closeSendUserKeysModal();
         }
-    }
+    };
+
+    document.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape') {
+            closeModal();
+            closeEditEmailModal();
+            closeSendUserKeysModal();
+        }
+    });
 
     // Mostrar/Ocultar contraseña
     function togglePasswordVisibility() {
@@ -2020,16 +2176,25 @@ try {
         document.getElementById('sendUserKeysUsername').value = username;
         document.getElementById('sendUserKeysError').style.display = 'none';
 
+        const btn = document.getElementById('btnSendUserKeysSubmit');
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '🚀 Enviar Claves por Correo';
+        }
+
         generateSendUserKeysPassword();
 
         const overlay = document.getElementById('modalSendUserKeysOverlay');
         overlay.style.display = 'flex';
         overlay.offsetHeight;
+        overlay.classList.add('open');
         overlay.style.opacity = '1';
     }
 
     function closeSendUserKeysModal() {
         const overlay = document.getElementById('modalSendUserKeysOverlay');
+        if (!overlay) return;
+        overlay.classList.remove('open');
         overlay.style.opacity = '0';
         setTimeout(() => {
             overlay.style.display = 'none';
@@ -2083,14 +2248,14 @@ El equipo de administración.`;
         })
         .then(res => res.json())
         .then(data => {
+            btn.disabled = false;
+            btn.innerHTML = '🚀 Enviar Claves por Correo';
             if (data.success) {
                 alert('¡Claves actualizadas y enviadas correctamente por correo electrónico!');
                 closeSendUserKeysModal();
             } else {
                 errDiv.textContent = data.error || 'Ocurrió un error al enviar.';
                 errDiv.style.display = 'block';
-                btn.disabled = false;
-                btn.innerHTML = '🚀 Enviar Claves por Correo';
             }
         })
         .catch(error => {
@@ -2104,7 +2269,7 @@ El equipo de administración.`;
 
 <!-- MODAL ENVIAR CLAVES USUARIO -->
 <div class="modal-overlay" id="modalSendUserKeysOverlay" style="display: none; opacity: 0; transition: opacity 0.25s ease; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(4px); z-index: 99999; align-items: center; justify-content: center;">
-    <div class="modal-container" style="background: white; border-radius: 16px; width: 100%; max-width: 620px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25); overflow: hidden;">
+    <div class="modal-container" style="background: white; border-radius: 16px; width: 100%; max-width: 620px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25); overflow: hidden; opacity: 1; transform: scale(1);">
         <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; padding: 1.25rem 1.5rem; border-bottom: 1px solid #e2e8f0; background: #f8fafc;">
             <h2 style="margin: 0; font-size: 1.2rem; color: #1e3a8a; font-weight: 700; display: flex; align-items: center; gap: 8px;">
                 🔑 Enviar Claves de Acceso por Correo

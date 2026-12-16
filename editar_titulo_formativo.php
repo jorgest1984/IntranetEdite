@@ -1,6 +1,7 @@
 <?php
 // editar_titulo_formativo.php
-require_once 'includes/auth.php'; // Verifica login y permisos
+require_once 'includes/auth.php';
+require_permission([ROLE_ADMIN, ROLE_COORD]); // Verifica login y permisos
 
 // Simulación de datos cargados (normalmente vendrían de $_GET['id'])
 $id = $_GET['id'] ?? 1;

@@ -3,7 +3,7 @@
 require_once 'includes/auth.php';
 require_once 'includes/config.php';
 
-if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_TUTOR])) {
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_TUTOR, ROLE_PRACTICAS])) {
     echo json_encode(['success' => false, 'message' => 'No autorizado']);
     exit();
 }
@@ -34,6 +34,13 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_FILES['archivo'])) {
     $file = $_FILES['archivo'];
     if ($file['error'] !== UPLOAD_ERR_OK) {
         die("Error en la subida del archivo: Code " . $file['error']);
+    }
+
+    $extCheck = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+    $allowedDocExts = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'doc', 'docx', 'xls', 'xlsx', 'odt', 'ods', 'txt', 'zip'];
+    if (!in_array($extCheck, $allowedDocExts, true)) {
+        http_response_code(400);
+        die("Error: Tipo de archivo no permitido por seguridad (.$extCheck).");
     }
 
     $filename = time() . '_' . preg_replace('/[^a-zA-Z0-9._-]/', '_', basename($file['name']));

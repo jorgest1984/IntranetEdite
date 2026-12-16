@@ -1,6 +1,7 @@
 <?php
 // relacion_alumnos.php
 require_once 'includes/auth.php';
+require_once 'includes/DiplomasManager.php';
 
 if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_ADMINISTRATIVO, ROLE_TUTOR, ROLE_FORMADOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS])) {
     header("Location: dashboard.php");
@@ -100,9 +101,18 @@ try {
         die("Grupo no encontrado.");
     }
 
+    // Auto-sanación columna fecha_abandono si no existe aún
+    try {
+        $colsM = $pdo->query("SHOW COLUMNS FROM matriculas LIKE 'fecha_abandono'")->fetchAll();
+        if (empty($colsM)) {
+            $pdo->exec("ALTER TABLE matriculas ADD COLUMN `fecha_abandono` DATE DEFAULT NULL");
+        }
+    } catch (Exception $e) {}
+
     // Obtener alumnos matriculados
     $stmtAlumnos = $pdo->prepare("
-        SELECT m.id as matricula_id, m.estado as matricula_estado, m.fecha_matricula, m.facturables, m.certificables, m.diploma_entregado, m.diploma_tipo, m.fecha_comunicacion, m.envio_claves, m.fecha_claves,
+        SELECT m.id as matricula_id, m.estado as matricula_estado, m.fecha_abandono, m.fecha_matricula, m.facturables, m.certificables, m.diploma_entregado, m.diploma_tipo, m.fecha_comunicacion, m.envio_claves, m.fecha_claves,
+               m.moodle_aptitud, m.moodle_final_grade, m.moodle_e2_grade, m.moodle_e3_grade, m.nota_media, m.nota_intermedia, m.nota_final,
                a.id as alumno_id, CONCAT(a.nombre, ' ', a.primer_apellido, ' ', COALESCE(a.segundo_apellido, '')) as alumno_nombre,
                a.dni, a.fecha_nacimiento, a.localidad, a.provincia,
                e.nombre as empresa_nombre, e.cif as empresa_cif
@@ -385,6 +395,24 @@ $current_page = 'grupos.php'; // Para marcar activo en la sidebar
                 Fechas: <?= htmlspecialchars($group['fecha_inicio'] ? date('d/m/Y', strtotime($group['fecha_inicio'])) : '—') ?> al <?= htmlspecialchars($group['fecha_fin'] ? date('d/m/Y', strtotime($group['fecha_fin'])) : '—') ?><?= !empty($group['horas']) ? ', de 09:00 a 10:00 h' : '' ?><br>
                 Modalidad: <span class="badge-status badge-otros" style="font-weight:700; margin-left:4px;"><?= htmlspecialchars($group['modalidad'] ?? '—') ?></span>
             </div>
+            <?php if (!empty($group['id'])): ?>
+            <div style="margin-top: 12px; padding: 10px 14px; background: rgba(0, 108, 228, 0.06); border: 1px solid rgba(0, 108, 228, 0.18); border-radius: 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+                <div style="font-size: 0.82rem; color: #1e293b;">
+                    <strong style="color: #006ce4;">🕵️ Inspector FUNDAE:</strong>
+                    <?php if (!empty($group['usuario_gestor'])): ?>
+                        Usuario: <code style="background: rgba(15,23,42,0.06); padding: 2px 6px; border-radius: 4px; font-weight: 700;"><?= htmlspecialchars($group['usuario_gestor']) ?></code>
+                        &nbsp;|&nbsp;
+                        Clave: <code style="background: rgba(15,23,42,0.06); padding: 2px 6px; border-radius: 4px; font-weight: 700;"><?= htmlspecialchars($group['contrasena_gestor'] ?? '') ?></code>
+                    <?php else: ?>
+                        <span style="color: #64748b;">Se generará automáticamente al descargar el documento</span>
+                    <?php endif; ?>
+                </div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <a href="pdf_acceso_inspector_fundae.php?grupo_id=<?= (int)$group['id'] ?>" target="_blank" style="background: #ffffff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 5px 12px; border-radius: 7px; font-size: 0.78rem; font-weight: 700; text-decoration: none;">👁️ Ver Doc. FUNDAE</a>
+                    <a href="pdf_acceso_inspector_fundae.php?grupo_id=<?= (int)$group['id'] ?>&download=1" style="background: #006ce4; color: #ffffff; border: none; padding: 5px 12px; border-radius: 7px; font-size: 0.78rem; font-weight: 700; text-decoration: none;">⬇️ Descargar PDF FUNDAE</a>
+                </div>
+            </div>
+            <?php endif; ?>
         </div>
 
         <?php if ($success_msg): ?>
@@ -440,10 +468,11 @@ $current_page = 'grupos.php'; // Para marcar activo en la sidebar
                                     <td>
                                         <?php 
                                         $est = mb_strtolower($row['matricula_estado'] ?? '');
+                                        $fechaAbanTxt = (!empty($row['fecha_abandono']) && $row['fecha_abandono'] !== '0000-00-00') ? ' (' . date('d/m/Y', strtotime($row['fecha_abandono'])) . ')' : '';
                                         if (strpos($est, 'fin') !== false) {
-                                            echo '<span class="badge-status badge-finalizado">Finalizado</span>';
-                                        } elseif (strpos($est, 'aban') !== false) {
-                                            echo '<span class="badge-status badge-abandono">Abandono</span>';
+                                            echo '<span class="badge-status badge-finalizado">' . htmlspecialchars($row['matricula_estado']) . '</span>';
+                                        } elseif (strpos($est, 'aban') !== false || strpos($est, 'baja') !== false || strpos($est, 'cancel') !== false || strpos($est, 'anul') !== false) {
+                                            echo '<span class="badge-status badge-abandono" title="Fecha: ' . trim($fechaAbanTxt, ' ()') . '">' . htmlspecialchars($row['matricula_estado']) . $fechaAbanTxt . '</span>';
                                         } else {
                                             echo '<span class="badge-status badge-otros">' . htmlspecialchars($row['matricula_estado'] ?? '—') . '</span>';
                                         }
@@ -469,12 +498,13 @@ $current_page = 'grupos.php'; // Para marcar activo en la sidebar
                                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
                                             </button>
                                             <!-- Editar Matrícula -->
-                                            <a href="ficha_matricula.php?id=<?= $row['matricula_id'] ?>" class="btn-action-relacion btn-edit" title="Editar Matrícula">
+                                            <a href="ficha_matricula.php?id=<?= $row['matricula_id'] ?>&active_tab=tab-curso" class="btn-action-relacion btn-edit" title="Editar Matrícula / Estado Curso">
                                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                                              </a>
                                              <!-- Diploma / Certificado PDF -->
                                              <?php 
-                                                 $isNoAptoRel = (strpos(strtoupper($row['matricula_estado'] ?? ''), 'NO APTO') !== false || strpos(strtoupper($row['matricula_estado'] ?? ''), 'BAJA') !== false);
+                                                 $evalRel = DiplomasManager::evaluarAptitud($row);
+                                                 $isNoAptoRel = !$evalRel['apto'];
                                                  $docTipoRel = $isNoAptoRel ? 'certificado' : 'diploma';
                                                  $docTitleRel = $isNoAptoRel ? 'Descargar Certificado de Asistencia' : 'Descargar Diploma de Aprovechamiento';
                                              ?>
@@ -486,7 +516,7 @@ $current_page = 'grupos.php'; // Para marcar activo en la sidebar
                                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
                                             </a>
                                             <!-- Documentos -->
-                                            <a href="ficha_matricula.php?id=<?= $row['matricula_id'] ?>&active_tab=tab-documentacion" class="btn-action-relacion btn-doc" title="Documentación">
+                                            <a href="ficha_matricula.php?id=<?= $row['matricula_id'] ?>&active_tab=tab-docs" class="btn-action-relacion btn-doc" title="Documentación">
                                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
                                             </a>
                                             <!-- Dar de baja matrícula -->

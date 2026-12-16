@@ -3,7 +3,7 @@
 require_once 'includes/auth.php';
 require_once 'includes/config.php';
 
-if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_ADMINISTRATIVO])) {
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_ADMINISTRATIVO, ROLE_PRACTICAS])) {
     header("Location: dashboard.php");
     exit();
 }
@@ -15,10 +15,10 @@ if (!$grupo_id) {
 
 // Fetch group info
 $stmt = $pdo->prepare("
-    SELECT g.numero_grupo, c.nombre_largo as curso_titulo, c.nombre_corto as curso_codigo
+    SELECT g.numero_grupo, g.accion_id, af.id as af_id, COALESCE(c.nombre_largo, af.titulo) as curso_titulo, COALESCE(c.nombre_corto, af.abreviatura) as curso_codigo
     FROM grupos g
     JOIN acciones_formativas af ON g.accion_id = af.id
-    JOIN cursos c ON af.curso_id = c.id
+    LEFT JOIN cursos c ON af.curso_id = c.id
     WHERE g.id = ?
 ");
 $stmt->execute([$grupo_id]);
@@ -129,11 +129,24 @@ if (!$grupo) {
                 <?= htmlspecialchars($grupo['curso_codigo'] ? $grupo['curso_codigo'] . ' - ' : '') ?><?= htmlspecialchars($grupo['curso_titulo']) ?>
             </div>
 
-            <p class="didactica-instruction">Selecciona el documento que deseas generar y descargar:</p>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
+                <p class="didactica-instruction" style="margin: 0;">Selecciona el documento que deseas generar y descargar:</p>
+                <a href="editar_unidades.php?id=<?= $grupo['accion_id'] ?>&grupo_id=<?= $grupo_id ?>" style="background: #0284c7; color: #fff; text-decoration: none; padding: 6px 14px; border-radius: 6px; font-weight: 700; font-size: 0.84rem; display: inline-flex; align-items: center; gap: 6px;">
+                    <i class="fas fa-edit"></i> Ver / Editar Unidades Didácticas
+                </a>
+            </div>
 
             <ul class="didactica-links">
                 <li><a href="word_programacion_didactica.php?grupo_id=<?= $grupo_id ?>">Programación didáctica</a></li>
-                <li><a href="word_planificacion_didactica.php?grupo_id=<?= $grupo_id ?>">Planificación didáctica</a></li>
+                <li style="display: flex; align-items: center; gap: 10px;">
+                    <a href="pdf_planificacion_didactica.php?grupo_id=<?= $grupo_id ?>" target="_blank" style="font-weight: 800; color: #dc2626;">
+                        <i class="fas fa-file-pdf"></i> Planificación didáctica (PDF)
+                    </a>
+                    <span style="color: #94a3b8;">·</span>
+                    <a href="word_planificacion_didactica.php?grupo_id=<?= $grupo_id ?>" style="color: #2563eb; font-size: 0.9em;">
+                        <i class="fas fa-file-word"></i> (Word)
+                    </a>
+                </li>
                 <li><a href="word_planificacion_evaluacion.php?grupo_id=<?= $grupo_id ?>">Planificación de la evaluación</a></li>
                 <li><a href="word_justificante_comunicacion.php?grupo_id=<?= $grupo_id ?>">Justificante de comunicación con la administración sobre la preselección de desempleados</a></li>
                 <li><a href="word_cumplimiento_requisitos.php?grupo_id=<?= $grupo_id ?>">Cumplimiento de los requisitos de acceso de los alumnos</a></li>

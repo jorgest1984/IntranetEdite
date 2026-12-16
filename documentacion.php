@@ -2,7 +2,7 @@
 // documentacion.php
 require_once 'includes/auth.php';
 
-if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_FORMADOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_FORMADOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS])) {
     header("Location: dashboard.php");
     exit();
 }
@@ -173,7 +173,18 @@ $empresaNombre = $stmtConf->fetchColumn() ?: APP_NAME;
                     <svg class="doc-icon" viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM5 19V5h14v14H5zm12-12H7v2h10V7zm0 4H7v2h10v-2zm0 4H7v2h10v-2z"/></svg>
                     <div class="doc-title">Informe de Tutorías</div>
                     <div class="doc-desc">Exportación en Excel con el registro cronológico del seguimiento de tutorías del grupo.</div>
-                    <button class="btn btn-primary" onclick="openDocModal('tutorias')">Generar Excel</button>
+                    <?php if ($grupo_id): ?>
+                        <div style="display: flex; gap: 8px; margin-top: 8px; width: 100%;">
+                            <a href="tutorias.php?grupo_id=<?= $grupo_id ?>" class="btn btn-primary" style="flex: 1; text-align: center; text-decoration: none; justify-content: center;">
+                                <i class="fas fa-users-cog" style="margin-right: 5px;"></i> Ver Tutorías
+                            </a>
+                            <a href="excel_informe_tutorias.php?accion_id=<?= $accion_id ?>&grupo_id=<?= $grupo_id ?>" class="btn btn-secondary" style="flex: 1; text-align: center; text-decoration: none; justify-content: center;">
+                                <i class="fas fa-file-excel" style="margin-right: 5px;"></i> Generar Excel
+                            </a>
+                        </div>
+                    <?php else: ?>
+                        <button class="btn btn-primary" onclick="openDocModal('tutorias')">Generar Excel / Ver Tutorías</button>
+                    <?php endif; ?>
                 </div>
 
                 <!-- Acta de Evaluación Final -->
@@ -197,7 +208,12 @@ $empresaNombre = $stmtConf->fetchColumn() ?: APP_NAME;
                     <svg class="doc-icon" viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/></svg>
                     <div class="doc-title">Diploma / Certificado</div>
                     <div class="doc-desc">Certificado de asistencia o Diploma de aprovechamiento por alumno.</div>
-                    <button class="btn btn-primary" onclick="openDocModal('diploma')">Ver Alumnos</button>
+                    <div style="display: flex; gap: 8px; margin-top: 8px;">
+                        <button class="btn btn-primary" onclick="openDocModal('diploma')" style="flex: 1;">Ver Alumnos</button>
+                        <a href="informe_diplomas.php" class="btn btn-outline" style="padding: 6px 10px; font-size: 0.8rem; text-decoration: none; display: flex; align-items: center; gap: 4px;" title="Ver Informe de Envíos">
+                            <i class="fa-solid fa-file-shield" style="color: #0284c7;"></i> Informe
+                        </a>
+                    </div>
                 </div>
                 
                 <!-- XML Export -->
@@ -489,9 +505,14 @@ $empresaNombre = $stmtConf->fetchColumn() ?: APP_NAME;
             </select>
         </div>
         
-        <button class="btn btn-primary" style="width: 100%; justify-content:center; margin-top: 1rem;" onclick="generateTutoriasExcel()">
-            Descargar Excel
-        </button>
+        <div style="display: flex; gap: 8px; margin-top: 1rem;">
+            <button class="btn btn-primary" style="flex: 1; justify-content:center;" onclick="goToTutoriasFromModal()">
+                <i class="fas fa-users-cog" style="margin-right: 6px;"></i> Ir a Tutorías del Grupo
+            </button>
+            <button class="btn btn-secondary" style="flex: 1; justify-content:center;" onclick="generateTutoriasExcel()">
+                <i class="fas fa-file-excel" style="margin-right: 6px;"></i> Descargar Excel
+            </button>
+        </div>
     </div>
 </div>
 
@@ -631,6 +652,9 @@ $empresaNombre = $stmtConf->fetchColumn() ?: APP_NAME;
         </div>
         
         <button class="btn btn-primary" style="width: 100%; justify-content:center; margin-top: 1rem;" onclick="generateDiplomaList()">Ver Listado de Alumnos</button>
+        <a href="informe_diplomas.php" style="width: 100%; box-sizing: border-box; justify-content:center; margin-top: 0.5rem; background: #f8fafc; border: 1px solid #cbd5e1; color: #475569; text-decoration: none; font-weight: 600; font-size: 0.85rem; padding: 8px 14px; border-radius: 6px; display: inline-flex; align-items: center; gap: 6px;">
+            <i class="fa-solid fa-file-shield" style="color: #0284c7;"></i> Ver Informe de Envíos de Diplomas
+        </a>
     </div>
 </div>
 
@@ -775,6 +799,11 @@ const PRELOAD = {
 };
 
 window.openDocModal = async function(type) {
+    if (type === 'tutorias' && PRELOAD.grupo_id) {
+        window.location.href = `tutorias.php?grupo_id=${PRELOAD.grupo_id}${PRELOAD.accion_id ? '&accion_id=' + PRELOAD.accion_id : ''}`;
+        return;
+    }
+
     let modalId = type === 'recibi' ? 'docModal' : 
                  (type === 'bienvenida' ? 'bienvenidaModal' : 
                  (type === 'didactica' ? 'didacticaModal' : 
@@ -1194,6 +1223,20 @@ function generateAnexo1PDF() {
         btn.innerText = originalText;
         btn.disabled = false;
     });
+}
+
+// Ir a Tutorías del Grupo desde Modal
+function goToTutoriasFromModal() {
+    let accionId = document.getElementById('accionSelectTutorias').value;
+    let grupoId = document.getElementById('grupoSelectTutorias').value;
+
+    if (!grupoId) {
+        alert("Por favor selecciona un Grupo.");
+        return;
+    }
+
+    window.location.href = `tutorias.php?grupo_id=${grupoId}${accionId ? '&accion_id=' + accionId : ''}`;
+    closeModal();
 }
 
 // Generate Tutorías Excel Export

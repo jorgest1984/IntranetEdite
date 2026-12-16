@@ -11,22 +11,83 @@ if (!$id) {
     die("ID de matrícula no especificado.");
 }
 
-// 1. Obtener datos masivos de la matrícula
+// Auto-saneamiento de columnas en matriculas para que todos los campos de las pestañas se guarden siempre
+try {
+    $stmtColsCheck = $pdo->query("SHOW COLUMNS FROM matriculas");
+    $existingMatCols = [];
+    while ($colRow = $stmtColsCheck->fetch(PDO::FETCH_ASSOC)) {
+        $existingMatCols[$colRow['Field']] = strtolower($colRow['Type']);
+    }
+    $neededMatCols = [
+        'plan_id' => "INT(11) DEFAULT NULL",
+        'validar_plan' => "TINYINT(1) DEFAULT 0",
+        'estados_anteriores' => "VARCHAR(100) DEFAULT NULL",
+        'estados_anteriores_sepe' => "VARCHAR(100) DEFAULT NULL",
+        'estado_sepe' => "VARCHAR(100) DEFAULT NULL",
+        'prioridad' => "VARCHAR(50) DEFAULT NULL",
+        'fecha_abandono' => "DATE DEFAULT NULL",
+        'exento_practicas' => "VARCHAR(10) DEFAULT NULL",
+        'captado_ugt' => "TINYINT(1) DEFAULT 0",
+        'no_preinscrito' => "TINYINT(1) DEFAULT 0",
+        'no_desmatricular' => "TINYINT(1) DEFAULT 0",
+        'anular_sepe' => "VARCHAR(10) DEFAULT 'NO'",
+        'evaluacion_tic' => "VARCHAR(10) DEFAULT NULL",
+        'preferencia_fechas' => "TEXT DEFAULT NULL",
+        'motivo_baja' => "VARCHAR(150) DEFAULT NULL",
+        'motivo_sepe' => "VARCHAR(150) DEFAULT NULL",
+        'otros_motivos' => "TEXT DEFAULT NULL",
+        'tutor_id' => "INT(11) DEFAULT NULL",
+        'responsable_seguimiento' => "INT(11) DEFAULT NULL",
+        'comunicado' => "TINYINT(1) DEFAULT 0",
+        'comunicado_ugt' => "TINYINT(1) DEFAULT 0",
+        'matricula_doc' => "VARCHAR(20) DEFAULT NULL",
+        'correcto' => "TINYINT(1) DEFAULT 0",
+        'recibi_material' => "TINYINT(1) DEFAULT 0",
+        'asistencia' => "TINYINT(1) DEFAULT 0",
+        'dias_asiste' => "VARCHAR(20) DEFAULT '0.0'",
+        'recibi_diploma' => "VARCHAR(10) DEFAULT NULL",
+        'copia_diploma' => "VARCHAR(10) DEFAULT NULL",
+        'evaluacion_docente' => "TINYINT(1) DEFAULT 0",
+        'apto' => "VARCHAR(10) DEFAULT NULL",
+        'entrega_mat_1' => "TINYINT(1) DEFAULT 0",
+        'fechas_envio' => "VARCHAR(50) DEFAULT NULL"
+    ];
+    foreach ($neededMatCols as $colName => $colDef) {
+        if (!isset($existingMatCols[$colName])) {
+            $pdo->exec("ALTER TABLE matriculas ADD COLUMN `$colName` $colDef");
+        }
+    }
+    if (isset($existingMatCols['anexo1_entregado']) && strpos($existingMatCols['anexo1_entregado'], 'int') !== false) {
+        $pdo->exec("ALTER TABLE matriculas MODIFY COLUMN `anexo1_entregado` VARCHAR(20) DEFAULT NULL");
+    }
+} catch (Exception $schemaEx) {
+    // Continuar si el usuario de BD no permite ALTER en caliente
+}
+
+// 1. Obtener datos masivos de la matrícula (IMPORTANTE: a.* primero y m.* después para que m.estado, m.observaciones, m.creado_en, m.id NO sean sobrescritos por alumnos)
 $stmtMatricula = $pdo->prepare("
-    SELECT m.*, m.id as matricula_id,
-           a.*,
+    SELECT a.*,
+           m.*,
+           m.id as matricula_id,
+           a.id as alumno_id,
+           a.estado as alumno_estado,
+           a.observaciones as alumno_observaciones,
+           a.creado_en as alumno_creado_en,
+           COALESCE(m.comercial_id, a.comercial_id) as comercial_id,
+           COALESCE(m.tutor_id, g.tutor_id) as tutor_id,
            c.nombre as convocatoria_nombre, c.codigo_expediente,
-           p.id as matricula_plan_id, p.nombre as plan_nombre, 
+           COALESCE(m.plan_id, af.plan_id, p.id) as matricula_plan_id,
+           p.nombre as plan_nombre, 
            e.nombre as empresa_nombre,
            g.numero_grupo, g.codigo_plataforma as grupo_cod, g.fecha_inicio as grupo_inicio, g.fecha_fin as grupo_fin, g.accion_id,
-           af.abreviatura as af_abreviatura, af.prioridad as af_prioridad, af.num_accion as af_num_accion,
+           af.curso_id as af_curso_id, af.abreviatura as af_abreviatura, af.prioridad as af_prioridad, af.num_accion as af_num_accion,
            cu.nombre_corto as curso_nombre, cu.nombre_largo as curso_titulo
     FROM matriculas m
     LEFT JOIN alumnos a ON m.alumno_id = a.id
-    LEFT JOIN convocatorias c ON m.convocatoria_id = c.id
-    LEFT JOIN planes p ON c.id = p.convocatoria_id
     LEFT JOIN grupos g ON m.grupo_id = g.id
-    LEFT JOIN acciones_formativas af ON g.accion_id = af.id
+    LEFT JOIN acciones_formativas af ON COALESCE(g.accion_id, m.accion_id) = af.id
+    LEFT JOIN convocatorias c ON m.convocatoria_id = c.id
+    LEFT JOIN planes p ON p.id = COALESCE(m.plan_id, af.plan_id, (SELECT pl.id FROM planes pl WHERE pl.convocatoria_id = c.id ORDER BY pl.id ASC LIMIT 1))
     LEFT JOIN cursos cu ON af.curso_id = cu.id
     LEFT JOIN empresas e ON a.ultima_empresa_id = e.id
     WHERE m.id = ?
@@ -38,25 +99,11 @@ if (!$matricula) {
     die("Matrícula no encontrada.");
 }
 
-$isApto = false;
-if (!empty($matricula['diploma_tipo'])) {
-    if (strtolower($matricula['diploma_tipo']) === 'aprovechamiento') {
-        $isApto = true;
-    }
-} elseif (!empty($matricula['estado']) && (strpos(strtoupper($matricula['estado']), 'APTO') !== false || strpos(strtoupper($matricula['estado']), 'FINALIZADO') !== false || strpos(strtoupper($matricula['estado']), 'COMPLETADO') !== false) && strpos(strtoupper($matricula['estado']), 'NO APTO') === false) {
-    $isApto = true;
-} elseif (isset($matricula['moodle_final_grade']) && is_numeric($matricula['moodle_final_grade']) && (float)$matricula['moodle_final_grade'] >= 5) {
-    $isApto = true;
-} else {
-    $grades = [];
-    if (isset($matricula['moodle_e2_grade']) && is_numeric($matricula['moodle_e2_grade'])) $grades[] = (float)$matricula['moodle_e2_grade'];
-    if (isset($matricula['moodle_e3_grade']) && is_numeric($matricula['moodle_e3_grade'])) $grades[] = (float)$matricula['moodle_e3_grade'];
-    if (count($grades) > 0 && (array_sum($grades) / count($grades)) >= 5) {
-        $isApto = true;
-    }
-}
+require_once 'includes/DiplomasManager.php';
+$evalApt = DiplomasManager::evaluarAptitud($matricula);
+$isApto = $evalApt['apto'];
 
-$empresas = $pdo->query("SELECT id, nombre FROM empresas ORDER BY nombre ASC")->fetchAll(PDO::FETCH_ASSOC);
+$empresas = $pdo->query("SELECT id, nombre, cif FROM empresas ORDER BY nombre ASC")->fetchAll(PDO::FETCH_ASSOC);
 $planes = $pdo->query("SELECT id, nombre FROM planes ORDER BY nombre ASC")->fetchAll(PDO::FETCH_ASSOC);
 $todos_cursos = $pdo->query("SELECT id, nombre_corto, nombre_largo FROM cursos ORDER BY nombre_corto ASC")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -75,12 +122,10 @@ $active_tab = $_GET['active_tab'] ?? 'tab-personales';
 
 // 2. Procesar formulario (Si el usuario guarda datos)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'update_datos_personales') {
-    // Aquí actualizaríamos la tabla alumnos. Como algunos campos de la imagen podrían no existir, 
-    // hacemos un try-catch o actualizamos solo los seguros por ahora.
     $sql = "UPDATE alumnos SET 
             dni = ?, seguridad_social = ?, fecha_nacimiento = ?, 
             nombre = ?, primer_apellido = ?, segundo_apellido = ?, 
-            sexo = ?,
+            sexo = ?, profesion = ?, estudios = ?,
             tipo_via = ?, nombre_via = ?, num_domicilio = ?, escalera = ?, planta = ?, puerta = ?,
             cp = ?, provincia = ?, localidad = ?,
             telefono = ?, email = ?
@@ -92,6 +137,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $_POST['dni'] ?? null, $_POST['ss'] ?? null, empty($_POST['fecha_nacimiento']) ? null : $_POST['fecha_nacimiento'],
             $_POST['nombre'] ?? null, $_POST['primer_apellido'] ?? null, $_POST['segundo_apellido'] ?? null,
             empty($_POST['sexo']) ? null : $_POST['sexo'],
+            $_POST['profesion'] ?? null, $_POST['estudios'] ?? null,
             $_POST['tipo_via'] ?? null, $_POST['nombre_via'] ?? null, $_POST['num_domicilio'] ?? null, $_POST['escalera'] ?? null, $_POST['planta'] ?? null, $_POST['puerta'] ?? null,
             $_POST['codigo_postal'] ?? null, $_POST['provincia'] ?? null, $_POST['localidad'] ?? null,
             $_POST['telefono'] ?? null, $_POST['email'] ?? null,
@@ -100,11 +146,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         header("Location: ficha_matricula.php?id=$id&success=1&active_tab=tab-personales");
         exit();
     } catch (Exception $e) {
-        $error = "Error al actualizar (es posible que algunos campos como SS o Profesion no estén en la base de datos aún): " . $e->getMessage();
+        $error = "Error al actualizar datos personales: " . $e->getMessage();
     }
 } elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'update_datos_laborales') {
     $sql = "UPDATE alumnos SET 
             ultima_empresa_id = ?, 
+            centro_trabajo = ?,
             colectivo = ?, 
             desempleado_larga_duracion = ?, 
             parado_sepe = ?, 
@@ -119,23 +166,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             WHERE id = ?";
             
     try {
+        require_once 'includes/empresa_helper.php';
         $empresa_id = empty($_POST['ultima_empresa_id']) ? null : $_POST['ultima_empresa_id'];
+        $empresa_cif_post = normalize_empresa_cif($_POST['empresa_cif'] ?? '');
+
         if ($empresa_id && !is_numeric($empresa_id)) {
-            $stmtEmp = $pdo->prepare("SELECT id FROM empresas WHERE nombre = ?");
-            $stmtEmp->execute([$empresa_id]);
-            $emp = $stmtEmp->fetchColumn();
-            if ($emp) {
-                $empresa_id = $emp;
-            } else {
-                $stmtInst = $pdo->prepare("INSERT INTO empresas (nombre) VALUES (?)");
-                $stmtInst->execute([$empresa_id]);
-                $empresa_id = $pdo->lastInsertId();
+            $empresa_id = find_or_create_empresa($pdo, (string)$empresa_id, $empresa_cif_post);
+        } elseif ($empresa_id && is_numeric($empresa_id)) {
+            $empresa_id = (int)$empresa_id;
+            if ($empresa_cif_post !== '') {
+                // Comprobar si otra empresa ya tiene ese CIF para no violar UNIQUE ni duplicar
+                $otherEmp = find_existing_empresa($pdo, '', $empresa_cif_post, $empresa_id);
+                if ($otherEmp) {
+                    $empresa_id = (int)$otherEmp['id'];
+                } else {
+                    $pdo->prepare("UPDATE empresas SET cif = ? WHERE id = ?")->execute([$empresa_cif_post, $empresa_id]);
+                }
             }
+        } elseif (!$empresa_id && $empresa_cif_post !== '') {
+            $empresa_id = find_or_create_empresa($pdo, '', $empresa_cif_post);
         }
 
         $stmtUpdate = $pdo->prepare($sql);
         $stmtUpdate->execute([
             $empresa_id,
+            $_POST['centro_trabajo'] ?? null,
             $_POST['colectivo'] ?? null,
             $_POST['desempleado_larga_duracion'] ?? null,
             $_POST['parado_sepe'] ?? null,
@@ -149,6 +204,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $_POST['contrato'] ?? null,
             $matricula['alumno_id']
         ]);
+
+        // Sincronizar también alumnos.empresa_cif si existe la columna
+        try {
+            $finalCif = $empresa_cif_post;
+            if ($finalCif === '' && $empresa_id) {
+                $stCif = $pdo->prepare("SELECT cif FROM empresas WHERE id = ?");
+                $stCif->execute([$empresa_id]);
+                $finalCif = trim((string)($stCif->fetchColumn() ?: ''));
+            }
+            $pdo->prepare("UPDATE alumnos SET empresa_cif = ? WHERE id = ?")->execute([$finalCif !== '' ? $finalCif : null, $matricula['alumno_id']]);
+        } catch (Throwable $eCifCol) {}
+
         header("Location: ficha_matricula.php?id=$id&success=1&active_tab=tab-laborales");
         exit();
     } catch (Exception $e) {
@@ -157,6 +224,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 } elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && in_array($_POST['action'], ['update_datos_curso', 'update_datos_docs', 'update_datos_seguimiento'])) {
     try {
         $action = $_POST['action'];
+        $from_resumen = !empty($_POST['from_resumen']);
         
         // 1. Obtener columnas existentes en matriculas y alumnos
         $stmtM = $pdo->query("DESCRIBE matriculas");
@@ -168,8 +236,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         // Mapeo de campos a columnas de la base de datos
         $matriculas_mapping = [
             'grupo_id' => 'grupo_id',
+            'validar_plan' => 'validar_plan',
+            'estados_anteriores' => 'estados_anteriores',
+            'estados_anteriores_sepe' => 'estados_anteriores_sepe',
             'estado_nuevo' => 'estado',
             'estado' => 'estado',
+            'estado_sepe' => 'estado_sepe',
             'observaciones' => 'observaciones',
             'comercial_id' => 'comercial_id',
             'captado_ugt' => 'captado_ugt',
@@ -243,10 +315,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             'no_pedir_nomina' => 'no_pedir_nomina'
         ];
         
-        $alumnos_mapping = [
-            'enviar_mail' => 'enviar_emails',
-            'bloqueado' => 'bloqueado'
+        // Checkboxes por pestaña para no sobreescribir con 0 los de otras pestañas
+        $checkboxes_by_action = [
+            'update_datos_curso' => $from_resumen ? [] : ['validar_plan', 'captado_ugt', 'no_preinscrito', 'no_desmatricular'],
+            'update_datos_docs' => ['entrega_mat_1', 'diploma_entregado', 'comunicado', 'comunicado_ugt', 'nomina_entregada', 'correcto', 'recibi_material', 'asistencia', 'evaluacion_docente'],
+            'update_datos_seguimiento' => ['envio_claves', 'email_admision_enviado', 'encuesta', 'conectado', 'email_1_check', 'email_2_check', 'email_3_check', 'email_4_check', 'email_5_check', 'email_6_check', 'email_7_check', 'llamada_inicio', 'llamada_mitad', 'llamada_7dias', 'llamada_cierre', 'no_pedir_nomina']
         ];
+        $all_checkbox_cols = array_merge(
+            ['validar_plan', 'captado_ugt', 'no_preinscrito', 'no_desmatricular'],
+            $checkboxes_by_action['update_datos_docs'],
+            $checkboxes_by_action['update_datos_seguimiento']
+        );
+        $active_checkbox_cols = $checkboxes_by_action[$action] ?? [];
+        
+        // Si cambia el estado y no se especificó estados_anteriores manualmente, guardar el estado previo
+        if (isset($_POST['estado_nuevo']) && $_POST['estado_nuevo'] !== '' && strcasecmp(trim((string)$_POST['estado_nuevo']), trim((string)($matricula['estado'] ?? ''))) !== 0) {
+            if (empty($_POST['estados_anteriores']) && !empty($matricula['estado'])) {
+                $_POST['estados_anteriores'] = $matricula['estado'];
+            }
+        }
         
         // 2. Preparar consulta de matrículas
         $update_matriculas = [];
@@ -278,41 +365,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $target_grupo_id = !empty($matricula['grupo_id']) ? (int)$matricula['grupo_id'] : null;
         }
         
+        $added_cols = [];
         foreach ($matriculas_mapping as $post_key => $col_name) {
-            if (in_array($col_name, $matriculas_columns)) {
-                if (in_array($col_name, [
-                    'captado_ugt', 'no_preinscrito', 'no_desmatricular', 'diploma_entregado', 'comunicado', 'comunicado_ugt', 
-                    'nomina_entregada', 'correcto', 'recibi_material', 'asistencia', 'evaluacion_docente', 'entrega_mat_1',
-                    'envio_claves', 'email_admision_enviado', 'encuesta', 'conectado', 'email_1_check', 'email_2_check', 
-                    'email_3_check', 'email_4_check', 'email_5_check', 'email_6_check', 'email_7_check', 'llamada_inicio', 
-                    'llamada_mitad', 'llamada_7dias', 'llamada_cierre', 'no_pedir_nomina'
-                ])) {
-                    $update_matriculas[] = "`$col_name` = ?";
-                    $update_matriculas_params[] = isset($_POST[$post_key]) ? 1 : 0;
+            if (in_array($col_name, $matriculas_columns) && !isset($added_cols[$col_name])) {
+                if (in_array($col_name, $all_checkbox_cols)) {
+                    if (in_array($col_name, $active_checkbox_cols)) {
+                        $update_matriculas[] = "`$col_name` = ?";
+                        $update_matriculas_params[] = isset($_POST[$post_key]) ? 1 : 0;
+                        $added_cols[$col_name] = true;
+                    }
                 } else {
                     if (isset($_POST[$post_key])) {
                         $val = $_POST[$post_key];
                         $update_matriculas[] = "`$col_name` = ?";
                         $update_matriculas_params[] = ($val === '') ? null : $val;
+                        $added_cols[$col_name] = true;
                     }
                 }
             }
         }
         
-        // 4. Preparar consulta de alumnos
+        // 4. Preparar consulta de alumnos (solo cuando se guarda el formulario completo de tab-curso)
         $update_alumnos = [];
         $update_alumnos_params = [];
-        foreach ($alumnos_mapping as $post_key => $col_name) {
-            if (in_array($col_name, $alumnos_columns)) {
-                if (in_array($col_name, ['enviar_emails', 'bloqueado'])) {
+        if ($action === 'update_datos_curso' && !$from_resumen) {
+            $alumnos_mapping = [
+                'enviar_mail' => 'enviar_emails',
+                'bloqueado' => 'bloqueado'
+            ];
+            foreach ($alumnos_mapping as $post_key => $col_name) {
+                if (in_array($col_name, $alumnos_columns)) {
                     $update_alumnos[] = "`$col_name` = ?";
                     $update_alumnos_params[] = isset($_POST[$post_key]) ? 1 : 0;
-                } else {
-                    if (isset($_POST[$post_key])) {
-                        $val = $_POST[$post_key];
-                        $update_alumnos[] = "`$col_name` = ?";
-                        $update_alumnos_params[] = ($val === '') ? null : $val;
-                    }
                 }
             }
         }
@@ -321,14 +405,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $estado_post = $_POST['estado_nuevo'] ?? $_POST['estado'] ?? ($matricula['estado'] ?? 'Inscrito');
         
         // Si el estado es Baja/Cancelada/Abandono y no hay fecha_abandono, asignamos la fecha de hoy automáticamente
-        if (in_array(strtoupper(trim((string)$estado_post)), ['BAJA', 'CANCELADA', 'ABANDONO', 'ANULADA'])) {
+        if (in_array(strtoupper(trim((string)$estado_post)), ['BAJA', 'BAJA POR COLOCACIÓN', 'CANCELADA', 'ABANDONO', 'ANULADA'])) {
             if (in_array('fecha_abandono', $matriculas_columns) && empty($_POST['fecha_abandono']) && empty($matricula['fecha_abandono'])) {
-                $update_matriculas[] = "`fecha_abandono` = ?";
-                $update_matriculas_params[] = date('Y-m-d');
+                if (!isset($added_cols['fecha_abandono'])) {
+                    $update_matriculas[] = "`fecha_abandono` = ?";
+                    $update_matriculas_params[] = date('Y-m-d');
+                } else {
+                    // Reemplazar el valor null de fecha_abandono por la fecha de hoy
+                    $idx = array_search("`fecha_abandono` = ?", $update_matriculas);
+                    if ($idx !== false && $update_matriculas_params[$idx] === null) {
+                        $update_matriculas_params[$idx] = date('Y-m-d');
+                    }
+                }
             }
         }
         
-        if ($target_grupo_id && !in_array(strtoupper(trim((string)$estado_post)), ['BAJA', 'CANCELADA', 'ANULADA', 'ABANDONO'])) {
+        if ($target_grupo_id && !in_array(strtoupper(trim((string)$estado_post)), ['BAJA', 'BAJA POR COLOCACIÓN', 'CANCELADA', 'ANULADA', 'ABANDONO'])) {
             $checkHours = validate_plan_hours_limit($pdo, $matricula['alumno_id'], $target_grupo_id, $id);
             if (!$checkHours['allowed']) {
                 throw new Exception($checkHours['message']);
@@ -416,164 +508,250 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/main.css">
     <style>
+        .header-premium {
+            background: var(--v2-surface, #ffffff);
+            border: 1px solid var(--v2-border, var(--border-color));
+            border-radius: 18px;
+            padding: 1.25rem 1.5rem;
+            margin-bottom: 1.15rem !important;
+            box-shadow: var(--v2-shadow-sm, 0 2px 8px rgba(15,23,42,0.05));
+        }
+        .header-premium h1 {
+            color: var(--v2-ink, #0f172a) !important;
+            font-size: 1.5rem !important;
+            font-weight: 800 !important;
+            margin: 0.65rem 0 0.35rem !important;
+        }
+        .header-premium .btn-back,
+        .header-premium a {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 5px 11px;
+            border-radius: 9px;
+            font-size: 0.8rem;
+            background: rgba(37, 99, 235, 0.08);
+            transition: all 0.18s ease;
+        }
+        .header-premium a:hover {
+            transform: translateY(-1px);
+            background: rgba(37, 99, 235, 0.15);
+        }
         .card-resumen {
-            background: white;
-            border-radius: 12px;
-            padding: 1.5rem;
-            box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);
-            border: 1px solid var(--border-color);
-            margin-bottom: 2rem;
+            background: linear-gradient(180deg, rgba(37, 99, 235, 0.035) 0%, var(--v2-surface, #ffffff) 100%);
+            border-radius: 16px;
+            padding: 1.15rem 1.4rem;
+            box-shadow: var(--v2-shadow-sm, 0 2px 8px rgba(15,23,42,0.05));
+            border: 1px solid var(--v2-border, var(--border-color));
+            border-top: 3px solid var(--v2-primary, #2563eb);
+            margin-bottom: 1.15rem;
         }
         .resumen-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-            gap: 1.5rem;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 0.9rem 1.25rem;
+            align-items: end;
         }
         .resumen-item {
             display: flex;
             flex-direction: column;
-            gap: 0.3rem;
+            gap: 0.25rem;
+            min-width: 0;
         }
         .resumen-label {
-            font-size: 0.75rem;
+            font-size: 0.7rem;
             text-transform: uppercase;
+            letter-spacing: 0.04em;
             font-weight: 700;
-            color: #64748b;
+            color: var(--v2-muted, #64748b);
         }
         .resumen-value {
-            font-weight: 600;
-            color: var(--text-color);
-            font-size: 0.95rem;
+            font-weight: 700;
+            color: var(--v2-ink, var(--text-color));
+            font-size: 0.92rem;
         }
         
-        .tabs-header {
+        .actions-bar {
             display: flex;
-            background: #f8fafc;
-            border: 1px solid var(--border-color);
-            border-radius: 12px 12px 0 0;
+            gap: 0.55rem;
+            flex-wrap: wrap;
+            margin-bottom: 1.15rem;
+        }
+        .btn-outline {
+            background: var(--v2-surface, #ffffff);
+            border: 1.5px solid var(--v2-border-strong, #cbd5e1);
+            color: var(--v2-ink-2, #334155);
+            font-size: 0.82rem;
+            font-weight: 700;
+            padding: 0.5rem 0.95rem;
+            border-radius: 10px;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.18s ease;
+        }
+        .btn-outline:hover {
+            background: rgba(37, 99, 235, 0.08);
+            border-color: #2563eb;
+            color: #1d4ed8;
+            transform: translateY(-1px);
+        }
+
+        .tabs-header {
+            display: inline-flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            background: rgba(15, 23, 42, 0.05);
+            border: 1px solid var(--v2-border, var(--border-color));
+            border-radius: 14px;
+            padding: 5px;
+            margin-bottom: 1rem;
             overflow-x: auto;
+            max-width: 100%;
         }
         .tab-btn {
-            padding: 1rem 1.5rem;
+            padding: 0.62rem 1.15rem;
             border: none;
-            background: none;
+            border-radius: 10px;
+            background: transparent;
             font-size: 0.85rem;
-            font-weight: 500;
-            color: var(--text-muted);
+            font-weight: 600;
+            color: var(--v2-muted, #64748b);
             cursor: pointer;
             white-space: nowrap;
-            border-right: 1px solid var(--border-color);
             text-decoration: none;
-            display: inline-block;
+            display: inline-flex;
+            align-items: center;
+            transition: all 0.18s ease;
+        }
+        .tab-btn:hover {
+            color: var(--v2-ink, #0f172a);
         }
         .tab-btn.active { 
-            background: white; 
-            color: var(--primary-color); 
-            font-weight: 600; 
-            border-bottom: 2px solid var(--primary-color); 
+            background: var(--v2-surface, #ffffff); 
+            color: var(--v2-primary, #2563eb); 
+            font-weight: 700; 
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
         }
         .tab-panel {
-            background: white;
-            padding: 2rem;
-            border-radius: 0 0 12px 12px;
-            border: 1px solid var(--border-color);
-            border-top: none;
+            background: var(--v2-surface, #ffffff);
+            padding: 1.4rem 1.65rem;
+            border-radius: 18px;
+            border: 1px solid var(--v2-border, var(--border-color));
+            box-shadow: var(--v2-shadow-sm, 0 2px 8px rgba(15,23,42,0.05));
         }
         
         .form-section-title {
-            font-weight: 700;
-            color: var(--primary-color);
-            font-size: 1rem;
-            margin-bottom: 1rem;
-            padding-bottom: 0.5rem;
-            border-bottom: 2px solid #e2e8f0;
+            font-weight: 800;
+            color: var(--v2-ink, #0f172a);
+            font-size: 0.92rem;
+            margin: 1.25rem 0 0.9rem;
+            padding: 7px 12px;
+            border-left: 4px solid #2563eb;
+            border-bottom: none;
+            border-radius: 0 9px 9px 0;
+            background: linear-gradient(90deg, rgba(37, 99, 235, 0.07) 0%, transparent 80%);
             display: flex;
             align-items: center;
             gap: 0.5rem;
+        }
+        .tab-panel .form-section-title:first-of-type {
+            margin-top: 0;
         }
         
         .grid-form {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 1.5rem;
-            margin-bottom: 2rem;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 0.9rem 1.1rem;
+            align-items: end;
+            margin-bottom: 1.25rem;
         }
-        
+        .form-group {
+            margin: 0;
+            min-width: 0;
+        }
         .form-group label {
             display: block;
-            margin-bottom: 0.4rem;
-            font-weight: 600;
-            font-size: 0.85rem;
-            color: #475569;
+            margin-bottom: 0.32rem;
+            font-weight: 700;
+            font-size: 0.73rem;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+            color: var(--v2-ink-2, #475569);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         
         .form-control {
             width: 100%;
-            padding: 0.65rem;
-            border: 1px solid #cbd5e1;
-            border-radius: 6px;
-            font-size: 0.9rem;
-            transition: all 0.2s;
+            min-height: 40px;
+            padding: 0.48rem 0.8rem;
+            border: 1.5px solid var(--v2-border-strong, #cbd5e1);
+            border-radius: 10px;
+            font-size: 0.88rem;
+            background: var(--v2-surface-2, #f8fafc);
+            color: var(--v2-ink, #0f172a);
+            transition: all 0.18s ease;
             box-sizing: border-box;
         }
         select.form-control {
-            background-color: #ffffff;
             cursor: pointer;
-            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%2#475569'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E");
+            appearance: none;
+            -webkit-appearance: none;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%23475569'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E");
             background-repeat: no-repeat;
-            background-position: right 0.65rem center;
-            background-size: 1.1em 1.1em;
-            padding-right: 2rem;
+            background-position: right 0.7rem center;
+            background-size: 1.05em 1.05em;
+            padding-right: 2.1rem;
         }
         .form-control:focus {
             outline: none;
-            border-color: var(--primary-color);
-            box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+            background: var(--v2-surface, #ffffff);
+            border-color: #2563eb;
+            box-shadow: 0 0 0 3.5px rgba(37, 99, 235, 0.14);
         }
         
         .btn-modern {
-            padding: 0.6rem 1.2rem;
-            border-radius: 6px;
-            font-weight: 600;
+            padding: 0.6rem 1.35rem;
+            border-radius: 10px;
+            font-weight: 700;
+            font-size: 0.86rem;
             cursor: pointer;
             border: none;
-            transition: all 0.2s;
+            transition: all 0.2s ease;
             display: inline-flex;
             align-items: center;
-            gap: 0.4rem;
+            gap: 0.45rem;
         }
         .btn-primary-modern {
-            background: var(--primary-color);
-            color: white;
-            box-shadow: 0 2px 4px rgba(37,99,235,0.2);
+            background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+            color: #ffffff;
+            box-shadow: 0 6px 16px -3px rgba(37, 99, 235, 0.42);
         }
         .btn-primary-modern:hover {
-            background: #1d4ed8;
             transform: translateY(-1px);
-        }
-        
-        /* Simulating the old top buttons inside a modern dropdown or action bar */
-        .actions-bar {
-            display: flex;
-            gap: 0.5rem;
-            flex-wrap: wrap;
-            margin-bottom: 1.5rem;
-        }
-        .btn-outline {
-            background: white;
-            border: 1px solid #cbd5e1;
-            color: #475569;
-            font-size: 0.8rem;
-            padding: 0.4rem 0.8rem;
-            border-radius: 4px;
-        }
-        .btn-outline:hover {
-            background: #f1f5f9;
-            border-color: #94a3b8;
+            box-shadow: 0 10px 22px -4px rgba(37, 99, 235, 0.5);
         }
         
         .tab-panel.hidden {
             display: none;
+        }
+        .dark-theme .tabs-header {
+            background: rgba(255, 255, 255, 0.05);
+        }
+        .dark-theme .tab-btn.active {
+            background: #1e293b;
+            color: #38bdf8;
+        }
+        .dark-theme .btn-outline {
+            background: #131e36;
+            color: #e2e8f0;
+        }
+        @media (max-width: 640px) {
+            .tab-panel { padding: 1rem; }
+            .header-premium { padding: 1rem; }
         }
     </style>
 </head>
@@ -586,13 +764,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         <!-- HEADER -->
         <div class="header-premium" style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 1.5rem;">
             <div>
-                <a href="ficha_alumno.php?id=<?= $matricula['alumno_id'] ?>" class="btn-back" style="text-decoration:none; color: var(--primary-color); font-weight:700;">⬅ Volver a Ficha de Alumno</a>
+                <div style="display: flex; flex-wrap: wrap; gap: 1rem; align-items: center;">
+                    <a href="ficha_alumno.php?id=<?= $matricula['alumno_id'] ?>" class="btn-back" style="text-decoration:none; color: var(--primary-color); font-weight:700;">⬅ Volver a Ficha de Alumno</a>
+                    <?php if (!empty($matricula['grupo_id'])): ?>
+                        <span style="color: #cbd5e1;">|</span>
+                        <a href="relacion_alumnos.php?grupo_id=<?= $matricula['grupo_id'] ?>" style="text-decoration:none; color: #059669; font-weight:700;">📋 Relación de Alumnos (Grupo <?= htmlspecialchars($matricula['numero_grupo'] ?? '') ?>)</a>
+                        <span style="color: #cbd5e1;">|</span>
+                        <a href="gestion_matriculas.php?af_id=<?= $matricula['accion_id'] ?? '' ?>&grupo_id=<?= $matricula['grupo_id'] ?>" style="text-decoration:none; color: #0284c7; font-weight:700;">👥 Gestión de Matrículas</a>
+                    <?php endif; ?>
+                </div>
                 <h1 style="margin-top: 0.8rem; margin-bottom:0.4rem; font-size: 1.8rem; color: #1e293b;">
                     Edición: <?= htmlspecialchars(trim(($matricula['nombre'] ?? '') . ' ' . ($matricula['primer_apellido'] ?? '') . ' ' . ($matricula['segundo_apellido'] ?? ''))) ?>
                 </h1>
                 <p style="margin:0; color:#64748b; font-weight:500;">
                     DNI: <strong style="color:#0f172a;"><?= htmlspecialchars($matricula['dni'] ?? 'N/A') ?></strong> | 
-                    Matrícula ID: <strong style="color:#0f172a;">#<?= $matricula['matricula_id'] ?></strong>
+                    Matrícula ID: <strong style="color:#0f172a;">#<?= $matricula['matricula_id'] ?></strong> |
+                    Estado actual: <strong style="color: #1e40af; background: #dbeafe; padding: 2px 8px; border-radius: 999px; font-size: 0.82rem;"><?= htmlspecialchars($matricula['estado'] ?? 'Inscrito') ?></strong>
+                    <?php if (!empty($matricula['fecha_abandono']) && in_array(strtoupper(trim((string)($matricula['estado'] ?? ''))), ['ABANDONO', 'BAJA', 'BAJA POR COLOCACIÓN', 'CANCELADA', 'ANULADA'])): ?>
+                        <span style="color: #b91c1c; background: #fee2e2; padding: 2px 8px; border-radius: 999px; font-size: 0.8rem; font-weight: 700; margin-left: 4px;">Fecha baja/abandono: <?= date('d/m/Y', strtotime($matricula['fecha_abandono'])) ?></span>
+                    <?php endif; ?>
                 </p>
             </div>
         </div>
@@ -644,6 +834,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             <div id="resumen-edit-mode" style="display: none; padding-top: 15px;">
                 <form method="POST">
                     <input type="hidden" name="action" value="update_datos_curso">
+                    <input type="hidden" name="from_resumen" value="1">
                     <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '') ?>">
                     
                     <div class="resumen-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));">
@@ -686,7 +877,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                             <select name="curso_id" class="form-control" style="padding: 6px; font-size: 0.85rem; height: 32px;">
                                 <option value="">Seleccione Curso...</option>
                                 <?php foreach ($todos_cursos as $c): ?>
-                                    <option value="<?= $c['id'] ?>" <?= ($matricula['curso_id'] ?? '') == $c['id'] ? 'selected' : '' ?>>
+                                    <option value="<?= $c['id'] ?>" <?= ($matricula['af_curso_id'] ?? $matricula['curso_id'] ?? '') == $c['id'] ? 'selected' : '' ?>>
                                         [<?= htmlspecialchars($c['nombre_corto']) ?>] <?= htmlspecialchars($c['nombre_largo']) ?>
                                     </option>
                                 <?php endforeach; ?>
@@ -1021,18 +1212,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                 </div>
 
                 <h3 class="form-section-title">Datos de la Empresa</h3>
+                <?php
+                    $current_empresa_cif = trim((string)($matricula['empresa_cif'] ?? ''));
+                    if (!empty($matricula['ultima_empresa_id'])) {
+                        foreach ($empresas as $empItem) {
+                            if ((int)$empItem['id'] === (int)$matricula['ultima_empresa_id']) {
+                                if (!empty($empItem['cif'])) {
+                                    $current_empresa_cif = trim((string)$empItem['cif']);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                ?>
                 <div class="grid-form" style="grid-template-columns: 1fr 2fr;">
                     <div class="form-group">
-                        <label>Buscar CIF</label>
-                        <input type="text" id="buscar_cif" class="form-control" placeholder="Introduzca CIF...">
+                        <label>CIF de la Empresa (buscar o guardar)</label>
+                        <input type="text" name="empresa_cif" id="buscar_cif" class="form-control" value="<?= htmlspecialchars($current_empresa_cif) ?>" placeholder="Introduzca CIF...">
                     </div>
                     <div class="form-group">
                         <label>Empresa</label>
                         <select name="ultima_empresa_id" id="empresa_select" class="form-control">
-                            <option value="">DESEMPLEADO [D00000001]</option>
+                            <option value="" data-cif="">DESEMPLEADO [D00000001]</option>
                             <?php foreach($empresas as $emp): ?>
-                                <option value="<?= $emp['id'] ?>" <?= ($matricula['ultima_empresa_id'] ?? '') == $emp['id'] ? 'selected' : '' ?>>
-                                    <?= htmlspecialchars($emp['nombre']) ?>
+                                <option value="<?= $emp['id'] ?>" data-cif="<?= htmlspecialchars($emp['cif'] ?? '') ?>" <?= ($matricula['ultima_empresa_id'] ?? '') == $emp['id'] ? 'selected' : '' ?>>
+                                    <?= htmlspecialchars($emp['nombre']) ?><?= !empty($emp['cif']) ? ' [' . htmlspecialchars($emp['cif']) . ']' : '' ?>
                                 </option>
                             <?php endforeach; ?>
                             <option value="A. F. C. CONSULTING DEPORTIVO" <?= ($matricula['ultima_empresa_id'] ?? '') == 'A. F. C. CONSULTING DEPORTIVO' ? 'selected' : '' ?>>A. F. C. CONSULTING DEPORTIVO</option>
@@ -1239,22 +1443,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     <div class="form-group">
                         <label>Desempleado larga duración</label>
                         <select name="desempleado_larga_duracion" class="form-control">
-                            <option value="NO">NO</option>
-                            <option value="SI">SI</option>
+                            <option value="NO" <?= ($matricula['desempleado_larga_duracion'] ?? 'NO') == 'NO' ? 'selected' : '' ?>>NO</option>
+                            <option value="SI" <?= ($matricula['desempleado_larga_duracion'] ?? '') == 'SI' ? 'selected' : '' ?>>SI</option>
                         </select>
                     </div>
                     <div class="form-group">
                         <label>Parado selección SEPE</label>
                         <select name="parado_sepe" class="form-control">
-                            <option value="NO">NO</option>
-                            <option value="SI">SI</option>
+                            <option value="NO" <?= ($matricula['parado_sepe'] ?? 'NO') == 'NO' ? 'selected' : '' ?>>NO</option>
+                            <option value="SI" <?= ($matricula['parado_sepe'] ?? '') == 'SI' ? 'selected' : '' ?>>SI</option>
                         </select>
                     </div>
                     <div class="form-group">
                         <label>Conductor</label>
                         <select name="conductor" class="form-control">
-                            <option value="NO">NO</option>
-                            <option value="SI">SI</option>
+                            <option value="NO" <?= ($matricula['conductor'] ?? 'NO') == 'NO' ? 'selected' : '' ?>>NO</option>
+                            <option value="SI" <?= ($matricula['conductor'] ?? '') == 'SI' ? 'selected' : '' ?>>SI</option>
                         </select>
                     </div>
                 </div>
@@ -1282,7 +1486,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                 <div class="grid-form" style="grid-template-columns: 2fr 1fr 1fr 1fr;">
                     <div class="form-group">
                         <label>Puesto de trabajo SEPE</label>
-                        <input type="text" name="puesto_sepe" class="form-control">
+                        <input type="text" name="puesto_sepe" class="form-control" value="<?= htmlspecialchars($matricula['puesto_sepe'] ?? '') ?>">
                     </div>
                     <div class="form-group">
                         <label>Categoría Profesional</label>
@@ -1308,7 +1512,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     </div>
                     <div class="form-group">
                         <label>Antigüedad</label>
-                        <input type="date" name="antiguedad" class="form-control">
+                        <input type="date" name="antiguedad" class="form-control" value="<?= !empty($matricula['antiguedad']) ? date('Y-m-d', strtotime($matricula['antiguedad'])) : '' ?>">
                     </div>
                 </div>
 
@@ -1375,7 +1579,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     </div>
                     <div class="form-group" style="display: flex; align-items: flex-end; padding-bottom: 0.6rem; grid-column: 2;">
                         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin: 0;">
-                            <input type="checkbox" name="validar_plan" value="1" style="width: 16px; height: 16px;">
+                            <input type="checkbox" name="validar_plan" value="1" <?= !empty($matricula['validar_plan']) ? 'checked' : '' ?> style="width: 16px; height: 16px;">
                             <span style="font-weight: 600; color: #475569;">Validar Plan</span>
                         </label>
                     </div>
@@ -1384,7 +1588,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     <div class="form-group">
                         <label>Curso</label>
                         <select name="curso_id" class="form-control">
-                            <option value=""><?= htmlspecialchars($matricula['curso_titulo'] ?? 'Seleccione Curso') ?></option>
+                            <option value="">Seleccione Curso...</option>
+                            <?php foreach ($todos_cursos as $c): ?>
+                                <option value="<?= $c['id'] ?>" <?= ($matricula['af_curso_id'] ?? $matricula['curso_id'] ?? '') == $c['id'] ? 'selected' : '' ?>>
+                                    [<?= htmlspecialchars($c['nombre_corto']) ?>] <?= htmlspecialchars($c['nombre_largo']) ?>
+                                </option>
+                            <?php endforeach; ?>
                         </select>
                     </div>
                 </div>
@@ -1404,6 +1613,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     </div>
                 </div>
 
+                <?php
+                $lista_estados_curso = [
+                    'Pendiente validacion', 'Pendiente estado', 'Pendiente docu', 'Pendiente otro curso',
+                    'Admitido', 'Activo', 'Reserva', 'Espera', 'Empleado en curso',
+                    'Finalizado', 'Finalizado sobrante', 'Abandono', 'Baja', 'Baja por colocación',
+                    'Inscrito', 'Preinscrito', 'Cancelada', 'Anulada'
+                ];
+                ?>
                 <h3 class="form-section-title" style="margin-top: 2rem;">Seguimiento y Estado</h3>
                 <div class="grid-form" style="grid-template-columns: repeat(2, 1fr);">
                     <div class="form-group">
@@ -1421,6 +1638,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                         <label>Estados Anteriores</label>
                         <select name="estados_anteriores" class="form-control">
                             <option value="">Seleccione...</option>
+                            <?php foreach ($lista_estados_curso as $est_ant): ?>
+                                <option value="<?= htmlspecialchars($est_ant) ?>" <?= strcasecmp(trim((string)($matricula['estados_anteriores'] ?? '')), $est_ant) == 0 ? 'selected' : '' ?>><?= htmlspecialchars($est_ant) ?></option>
+                            <?php endforeach; ?>
                         </select>
                     </div>
                 </div>
@@ -1430,6 +1650,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                         <label style="font-size: 0.75rem;">Estados anteriores SEPE</label>
                         <select name="estados_anteriores_sepe" class="form-control">
                             <option value=""></option>
+                            <?php foreach ($lista_estados_curso as $est_ant_s): ?>
+                                <option value="<?= htmlspecialchars($est_ant_s) ?>" <?= strcasecmp(trim((string)($matricula['estados_anteriores_sepe'] ?? '')), $est_ant_s) == 0 ? 'selected' : '' ?>><?= htmlspecialchars($est_ant_s) ?></option>
+                            <?php endforeach; ?>
                         </select>
                     </div>
                     <div class="form-group" style="grid-column: span 1;">
@@ -1440,6 +1663,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                             <option value="Pendiente docu" <?= strcasecmp(trim((string)($matricula['estado'] ?? '')), 'Pendiente docu') == 0 ? 'selected' : '' ?>>Pendiente docu</option>
                             <option value="Pendiente otro curso" <?= strcasecmp(trim((string)($matricula['estado'] ?? '')), 'Pendiente otro curso') == 0 ? 'selected' : '' ?>>Pendiente otro curso</option>
                             <option value="Admitido" <?= strcasecmp(trim((string)($matricula['estado'] ?? '')), 'Admitido') == 0 ? 'selected' : '' ?>>Admitido</option>
+                            <option value="Activo" <?= strcasecmp(trim((string)($matricula['estado'] ?? '')), 'Activo') == 0 ? 'selected' : '' ?>>Activo</option>
                             <option value="Reserva" <?= strcasecmp(trim((string)($matricula['estado'] ?? '')), 'Reserva') == 0 ? 'selected' : '' ?>>Reserva</option>
                             <option value="Espera" <?= strcasecmp(trim((string)($matricula['estado'] ?? '')), 'Espera') == 0 ? 'selected' : '' ?>>Espera</option>
                             <option value="Empleado en curso" <?= strcasecmp(trim((string)($matricula['estado'] ?? '')), 'Empleado en curso') == 0 ? 'selected' : '' ?>>Empleado en curso</option>
@@ -1465,6 +1689,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                             <option value="Pendiente validacion" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Pendiente validacion') == 0 ? 'selected' : '' ?>>Pendiente validacion</option>
                             <option value="Pendiente estado" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Pendiente estado') == 0 ? 'selected' : '' ?>>Pendiente estado</option>
                             <option value="Admitido" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Admitido') == 0 ? 'selected' : '' ?>>Admitido</option>
+                            <option value="Activo" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Activo') == 0 ? 'selected' : '' ?>>Activo</option>
                             <option value="Pendiente docu" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Pendiente docu') == 0 ? 'selected' : '' ?>>Pendiente docu</option>
                             <option value="Reserva" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Reserva') == 0 ? 'selected' : '' ?>>Reserva</option>
                             <option value="Espera" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Espera') == 0 ? 'selected' : '' ?>>Espera</option>
@@ -1472,6 +1697,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                             <option value="Finalizado" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Finalizado') == 0 ? 'selected' : '' ?>>Finalizado</option>
                             <option value="Abandono" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Abandono') == 0 ? 'selected' : '' ?>>Abandono</option>
                             <option value="Baja" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Baja') == 0 ? 'selected' : '' ?>>Baja</option>
+                            <option value="Baja por colocación" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Baja por colocación') == 0 ? 'selected' : '' ?>>Baja por colocación</option>
                             <option value="Inscrito" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Inscrito') == 0 ? 'selected' : '' ?>>Inscrito</option>
                             <option value="Preinscrito" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Preinscrito') == 0 ? 'selected' : '' ?>>Preinscrito</option>
                             <option value="Cancelada" <?= strcasecmp(trim((string)($matricula['estado_sepe'] ?? '')), 'Cancelada') == 0 ? 'selected' : '' ?>>Cancelada</option>
@@ -1717,6 +1943,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     </div>
 
                     <!-- Botones de Envio y Descarga de Diploma y Certificado -->
+                    <?php
+                    require_once 'includes/DiplomasManager.php';
+                    $envioMatricula = DiplomasManager::getUltimoEnvio($pdo, $matricula['alumno_id'], $matricula['grupo_id']);
+                    ?>
                     <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 1.25rem;">
                         <!-- SECCIÓN DIPLOMA -->
                         <div style="display: flex; gap: 6px; align-items: center; background: white; padding: 6px 12px; border-radius: 8px; border: 1px solid <?= $isApto ? '#93c5fd' : '#cbd5e1' ?>;">
@@ -1739,6 +1969,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                                 ⬇️ Descargar Certificado
                             </a>
                         </div>
+
+                        <?php if ($envioMatricula): ?>
+                            <a href="pdf_diploma.php?envio_id=<?= $envioMatricula['id'] ?>" target="_blank" class="btn-modern" style="background: #1e293b; color: white; border: 1px solid #0f172a; padding: 0.4rem 0.9rem; font-size: 0.85rem; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;" title="Ver copia firmada guardada">
+                                🛡️ Copia Firmada (<?= date('d/m/Y H:i', strtotime($envioMatricula['fecha_envio'])) ?>)
+                            </a>
+                            <a href="informe_diplomas.php?q=<?= urlencode($matricula['dni'] ?? '') ?>" target="_blank" style="font-size: 0.82rem; color: #0284c7; text-decoration: underline; font-weight: 600;">
+                                Ver en Informe
+                            </a>
+                        <?php endif; ?>
                     </div>
 
                     <!-- Campos de Registro/Comunicación -->
@@ -1758,17 +1997,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                                 <option value="<?= htmlspecialchars($t) ?>" <?= ($matricula['diploma_tipo'] ?? '') == $t ? 'selected' : '' ?>><?= htmlspecialchars($t) ?></option>
                             <?php endforeach; ?>
                         </select>
-                        
-                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; color: #1e293b; margin-left: 1rem;">
-                            <input type="checkbox" id="chk_comunicado" name="comunicado" value="1" <?= !empty($matricula['comunicado']) ? 'checked' : '' ?> style="width: 16px; height: 16px;"> Comunicado:
-                        </label>
-                        <div style="display: flex; align-items: center; gap: 8px;">
-                            <label style="font-weight: 600; color: #1e293b; font-size: 0.85rem;">Fecha comunicación:</label>
-                            <input type="date" id="input_fecha_comunicacion" name="fecha_comunicacion" class="form-control" value="<?= htmlspecialchars($matricula['fecha_comunicacion'] ?? '') ?>" style="width: auto; font-size: 0.85rem;">
+                    </div>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.9rem 1.1rem; align-items: end; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--v2-border, #e2e8f0);">
+                        <div class="form-group">
+                            <label>Comunicación</label>
+                            <label for="chk_comunicado" style="display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 0 13px; border-radius: 10px; border: 1.5px solid var(--v2-border-strong, #cbd5e1); background: var(--v2-surface-2, #f8fafc); cursor: pointer; font-weight: 700; font-size: 0.84rem; color: var(--v2-ink, #0f172a); text-transform: none; margin: 0; box-sizing: border-box;">
+                                <input type="checkbox" id="chk_comunicado" name="comunicado" value="1" <?= !empty($matricula['comunicado']) ? 'checked' : '' ?> style="width: 17px; height: 17px; accent-color: #2563eb; margin: 0;">
+                                <span>Comunicado</span>
+                            </label>
                         </div>
-                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; color: #1e293b; margin-left: 1rem;">
-                            <input type="checkbox" id="chk_comunicado_ugt" name="comunicado_ugt" value="1" <?= !empty($matricula['comunicado_ugt']) ? 'checked' : '' ?> style="width: 16px; height: 16px;"> Comunicado UGT:
-                        </label>
+                        <div class="form-group">
+                            <label>Fecha comunicación</label>
+                            <input type="date" id="input_fecha_comunicacion" name="fecha_comunicacion" class="form-control" value="<?= htmlspecialchars($matricula['fecha_comunicacion'] ?? '') ?>">
+                        </div>
+                        <div class="form-group">
+                            <label>Comunicación UGT</label>
+                            <label for="chk_comunicado_ugt" style="display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 0 13px; border-radius: 10px; border: 1.5px solid rgba(37, 99, 235, 0.35); background: rgba(37, 99, 235, 0.06); cursor: pointer; font-weight: 700; font-size: 0.84rem; color: #1d4ed8; text-transform: none; margin: 0; box-sizing: border-box;">
+                                <input type="checkbox" id="chk_comunicado_ugt" name="comunicado_ugt" value="1" <?= !empty($matricula['comunicado_ugt']) ? 'checked' : '' ?> style="width: 17px; height: 17px; accent-color: #2563eb; margin: 0;">
+                                <span>Comunicado UGT</span>
+                            </label>
+                        </div>
                     </div>
                 </div>
 
@@ -1800,9 +2048,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     </p>
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 0.6rem;">
                         <?php foreach ($file_types as $label => $fname): ?>
-                            <div style="display: flex; align-items: center; justify-content: space-between; background: white; padding: 0.4rem 0.8rem; border-radius: 6px; border: 1px solid #e0f2fe; font-size: 0.82rem;">
-                                <span><strong><?= $label ?>:</strong> <code style="color: #0369a1; font-weight: 600; background: #f8fafc; padding: 2px 6px; border-radius: 4px;"><?= $fname ?></code></span>
-                                <button type="button" onclick="navigator.clipboard.writeText('<?= $fname ?>'); alert('¡Copiado!: <?= $fname ?>');" class="btn-outline" style="padding: 2px 8px; font-size: 0.75rem; border-color: #38bdf8; color: #0284c7; background: #f0f9ff; cursor: pointer;">
+                            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; background: white; padding: 0.45rem 0.8rem; border-radius: 8px; border: 1px solid #e0f2fe; font-size: 0.82rem;">
+                                <span style="min-width: 0; overflow-wrap: anywhere;"><strong><?= $label ?>:</strong> <code style="color: #0369a1; font-weight: 600; background: #f8fafc; padding: 2px 6px; border-radius: 4px;"><?= $fname ?></code></span>
+                                <button type="button" onclick="navigator.clipboard.writeText('<?= $fname ?>'); alert('¡Copiado!: <?= $fname ?>');" class="btn-outline" style="padding: 4px 10px; font-size: 0.75rem; border-color: #38bdf8; color: #0284c7; background: #f0f9ff; cursor: pointer; white-space: nowrap; flex-shrink: 0;">
                                     📋 Copiar
                                 </button>
                             </div>
@@ -1810,73 +2058,94 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     </div>
                 </div>
 
-                <h3 class="form-section-title" style="color: #b91c1c;">Documentación general alumno:</h3>
-                <div style="background: #fef08a; padding: 1.5rem; border-radius: 8px; border: 1px solid #fde047; margin-bottom: 2rem;">
-                    <div class="grid-form" style="grid-template-columns: auto auto auto 1fr; align-items: center; margin-bottom: 0;">
-                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 700; color: #1e3a8a;">
-                            <input type="checkbox" name="nomina_entregada" value="1" <?= !empty($matricula['nomina_entregada']) ? 'checked' : '' ?> style="width: 16px; height: 16px;"> Validar nómina atrasada:
-                        </label>
-                        <div style="display: flex; align-items: center; gap: 8px; margin-left: 1rem;">
-                            <label style="font-weight: 700; color: #1e3a8a;">Anexo 1:</label>
-                            <select name="anexo1_entregado" class="form-control" style="width: 150px;">
-                                <option value=""></option>
-                                <option value="SI" <?= ($matricula['anexo1_entregado'] ?? '') == 'SI' ? 'selected' : '' ?>>SI</option>
+                <h3 class="form-section-title">Documentación general alumno</h3>
+                <div style="background: rgba(245, 158, 11, 0.08); padding: 1.15rem 1.25rem; border-radius: 14px; border: 1px solid rgba(245, 158, 11, 0.3); margin-bottom: 1.5rem;">
+                    <div class="grid-form" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); align-items: end; margin-bottom: 0;">
+                        <div class="form-group">
+                            <label>Nómina atrasada</label>
+                            <label style="display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 0 13px; border-radius: 10px; border: 1.5px solid var(--v2-border-strong, #cbd5e1); background: var(--v2-surface, #ffffff); cursor: pointer; font-weight: 700; font-size: 0.84rem; color: var(--v2-ink, #0f172a); text-transform: none; margin: 0; box-sizing: border-box;">
+                                <input type="checkbox" name="nomina_entregada" value="1" <?= !empty($matricula['nomina_entregada']) ? 'checked' : '' ?> style="width: 17px; height: 17px; accent-color: #2563eb; margin: 0;">
+                                <span>Validar nómina atrasada</span>
+                            </label>
+                        </div>
+                        <div class="form-group">
+                            <label>Anexo 1</label>
+                            <select name="anexo1_entregado" class="form-control">
+                                <option value="">Seleccione...</option>
+                                <option value="SI" <?= ($matricula['anexo1_entregado'] ?? '') == 'SI' ? 'selected' : '' ?>>SÍ</option>
                                 <option value="NO" <?= ($matricula['anexo1_entregado'] ?? '') == 'NO' ? 'selected' : '' ?>>NO</option>
                                 <option value="PENDIENTE" <?= ($matricula['anexo1_entregado'] ?? '') == 'PENDIENTE' ? 'selected' : '' ?>>PENDIENTE</option>
                             </select>
                         </div>
-                        <div style="display: flex; align-items: center; gap: 8px; margin-left: 1rem;">
-                            <label style="font-weight: 700; color: #1e3a8a;">Matrícula:</label>
-                            <select name="matricula_doc" class="form-control" style="width: 150px;">
-                                <option value=""></option>
-                                <option value="SI" <?= ($matricula['matricula_doc'] ?? '') == 'SI' ? 'selected' : '' ?>>SI</option>
+                        <div class="form-group">
+                            <label>Matrícula</label>
+                            <select name="matricula_doc" class="form-control">
+                                <option value="">Seleccione...</option>
+                                <option value="SI" <?= ($matricula['matricula_doc'] ?? '') == 'SI' ? 'selected' : '' ?>>SÍ</option>
                                 <option value="NO" <?= ($matricula['matricula_doc'] ?? '') == 'NO' ? 'selected' : '' ?>>NO</option>
                                 <option value="PENDIENTE" <?= ($matricula['matricula_doc'] ?? '') == 'PENDIENTE' ? 'selected' : '' ?>>PENDIENTE</option>
                             </select>
                         </div>
-                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 700; color: #1e3a8a; margin-left: 1rem;">
-                            <input type="checkbox" name="correcto" value="1" <?= !empty($matricula['correcto']) ? 'checked' : '' ?> style="width: 16px; height: 16px;"> Correcto:
-                        </label>
+                        <div class="form-group">
+                            <label>Validación</label>
+                            <label style="display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 0 13px; border-radius: 10px; border: 1.5px solid rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.08); cursor: pointer; font-weight: 700; font-size: 0.84rem; color: #047857; text-transform: none; margin: 0; box-sizing: border-box;">
+                                <input type="checkbox" name="correcto" value="1" <?= !empty($matricula['correcto']) ? 'checked' : '' ?> style="width: 17px; height: 17px; accent-color: #059669; margin: 0;">
+                                <span>Documentación correcta</span>
+                            </label>
+                        </div>
                     </div>
                 </div>
 
-                <h3 class="form-section-title" style="color: #b91c1c;">Curso presencial:</h3>
-                <div class="grid-form" style="grid-template-columns: auto auto auto auto auto auto auto; align-items: center; gap: 1rem;">
-                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; color: #1e3a8a;">
-                        <input type="checkbox" name="recibi_material" value="1" <?= !empty($matricula['recibi_material']) ? 'checked' : '' ?> style="width: 16px; height: 16px;"> Recibí material:
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; color: #1e3a8a;">
-                        <input type="checkbox" name="asistencia" value="1" <?= !empty($matricula['asistencia']) ? 'checked' : '' ?> style="width: 16px; height: 16px;"> Asistencia:
-                    </label>
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <label style="font-weight: 600; color: #1e3a8a;">Días que asiste:</label>
-                        <input type="text" name="dias_asiste" class="form-control" value="<?= htmlspecialchars($matricula['dias_asiste'] ?? '0.0') ?>" style="width: 60px; text-align: right;">
+                <h3 class="form-section-title">Curso presencial y evaluación final</h3>
+                <div class="grid-form" style="grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); align-items: end; gap: 0.9rem 1rem;">
+                    <div class="form-group">
+                        <label>Material</label>
+                        <label style="display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 0 13px; border-radius: 10px; border: 1.5px solid var(--v2-border-strong, #cbd5e1); background: var(--v2-surface-2, #f8fafc); cursor: pointer; font-weight: 700; font-size: 0.84rem; color: var(--v2-ink, #0f172a); text-transform: none; margin: 0; box-sizing: border-box;">
+                            <input type="checkbox" name="recibi_material" value="1" <?= !empty($matricula['recibi_material']) ? 'checked' : '' ?> style="width: 17px; height: 17px; accent-color: #2563eb; margin: 0;">
+                            <span>Recibí material</span>
+                        </label>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <label style="font-weight: 600; color: #1e3a8a;">Recibí diploma:</label>
-                        <select name="recibi_diploma" class="form-control" style="width: 100px;">
-                            <option value=""></option>
-                            <option value="SI" <?= ($matricula['recibi_diploma'] ?? '') == 'SI' ? 'selected' : '' ?>>SI</option>
+                    <div class="form-group">
+                        <label>Asistencia</label>
+                        <label style="display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 0 13px; border-radius: 10px; border: 1.5px solid var(--v2-border-strong, #cbd5e1); background: var(--v2-surface-2, #f8fafc); cursor: pointer; font-weight: 700; font-size: 0.84rem; color: var(--v2-ink, #0f172a); text-transform: none; margin: 0; box-sizing: border-box;">
+                            <input type="checkbox" name="asistencia" value="1" <?= !empty($matricula['asistencia']) ? 'checked' : '' ?> style="width: 17px; height: 17px; accent-color: #2563eb; margin: 0;">
+                            <span>Asistencia confirmada</span>
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label>Días que asiste</label>
+                        <input type="text" name="dias_asiste" class="form-control" value="<?= htmlspecialchars($matricula['dias_asiste'] ?? '0.0') ?>">
+                    </div>
+                    <div class="form-group">
+                        <label>Recibí diploma</label>
+                        <select name="recibi_diploma" class="form-control">
+                            <option value="">---</option>
+                            <option value="SI" <?= ($matricula['recibi_diploma'] ?? '') == 'SI' ? 'selected' : '' ?>>SÍ</option>
                             <option value="NO" <?= ($matricula['recibi_diploma'] ?? '') == 'NO' ? 'selected' : '' ?>>NO</option>
                         </select>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <label style="font-weight: 600; color: #1e3a8a;">Copia diploma:</label>
-                        <select name="copia_diploma" class="form-control" style="width: 100px;">
-                            <option value=""></option>
-                            <option value="SI" <?= ($matricula['copia_diploma'] ?? '') == 'SI' ? 'selected' : '' ?>>SI</option>
+                    <div class="form-group">
+                        <label>Copia diploma</label>
+                        <select name="copia_diploma" class="form-control">
+                            <option value="">---</option>
+                            <option value="SI" <?= ($matricula['copia_diploma'] ?? '') == 'SI' ? 'selected' : '' ?>>SÍ</option>
                             <option value="NO" <?= ($matricula['copia_diploma'] ?? '') == 'NO' ? 'selected' : '' ?>>NO</option>
                         </select>
                     </div>
-                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; color: #1e3a8a;">
-                        <input type="checkbox" name="evaluacion_docente" value="1" <?= !empty($matricula['evaluacion_docente']) ? 'checked' : '' ?> style="width: 16px; height: 16px;"> Evaluación Docente:
-                    </label>
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <label style="font-weight: 600; color: #1e3a8a;">Apto:</label>
-                        <select name="apto" class="form-control" style="width: 80px;">
-                            <option value=""></option>
-                            <option value="SI" <?= ($matricula['apto'] ?? '') == 'SI' ? 'selected' : '' ?>>SI</option>
-                            <option value="NO" <?= ($matricula['apto'] ?? '') == 'NO' ? 'selected' : '' ?>>NO</option>
+                    <div class="form-group">
+                        <label>Evaluación Docente</label>
+                        <label style="display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 0 13px; border-radius: 10px; border: 1.5px solid var(--v2-border-strong, #cbd5e1); background: var(--v2-surface-2, #f8fafc); cursor: pointer; font-weight: 700; font-size: 0.84rem; color: var(--v2-ink, #0f172a); text-transform: none; margin: 0; box-sizing: border-box;">
+                            <input type="checkbox" name="evaluacion_docente" value="1" <?= !empty($matricula['evaluacion_docente']) ? 'checked' : '' ?> style="width: 17px; height: 17px; accent-color: #2563eb; margin: 0;">
+                            <span>Realizada</span>
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label style="color: #047857;">Resultado Apto</label>
+                        <?php $aptoVal = $matricula['apto'] ?? ''; ?>
+                        <select name="apto" id="select_apto_mat" class="form-control" style="font-weight: 800; <?= $aptoVal === 'SI' ? 'border-color:#10b981; background:#ecfdf5; color:#047857;' : ($aptoVal === 'NO' ? 'border-color:#ef4444; background:#fef2f2; color:#b91c1c;' : '') ?>" onchange="this.style.borderColor=this.value==='SI'?'#10b981':(this.value==='NO'?'#ef4444':''); this.style.background=this.value==='SI'?'#ecfdf5':(this.value==='NO'?'#fef2f2':''); this.style.color=this.value==='SI'?'#047857':(this.value==='NO'?'#b91c1c':'');">
+                            <option value="">Sin valorar</option>
+                            <option value="SI" <?= $aptoVal == 'SI' ? 'selected' : '' ?>>✓ APTO (SÍ)</option>
+                            <option value="NO" <?= $aptoVal == 'NO' ? 'selected' : '' ?>>✕ NO APTO (NO)</option>
                         </select>
                     </div>
                 </div>
@@ -1893,7 +2162,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     <button type="submit" class="btn-modern btn-primary-modern">
                         💾 Guardar registro
                     </button>
-                    <button type="button" class="btn-modern btn-outline" onclick="window.open('pdf_informe_seguimiento.php?id=<?= $id ?>', '_blank')" style="border-color: #cbd5e1; color: #475569;">
+                    <button type="button" class="btn-modern btn-outline" onclick="window.open('pdf_informe_seguimiento.php?matricula_id=<?= $id ?>', '_blank')" style="border-color: #cbd5e1; color: #475569;">
                         📄 Ficha Seguimiento
                     </button>
                 </div>
@@ -2425,6 +2694,33 @@ Equipo de Soporte de Formación</textarea>
             alert('❌ Error de red al enviar el correo.');
         });
     };
+
+    // Sincronización bidireccional CIF <-> Empresa en Datos Laborales
+    (function() {
+        const cifInput = document.getElementById('buscar_cif');
+        const empSelect = document.getElementById('empresa_select');
+        if (!cifInput || !empSelect) return;
+        const norm = v => (v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+        empSelect.addEventListener('change', function() {
+            const opt = empSelect.options[empSelect.selectedIndex];
+            if (opt && opt.hasAttribute('data-cif')) {
+                cifInput.value = opt.getAttribute('data-cif') || '';
+            }
+        });
+
+        cifInput.addEventListener('input', function() {
+            const q = norm(cifInput.value);
+            if (q.length < 7) return;
+            for (let i = 0; i < empSelect.options.length; i++) {
+                const oc = norm(empSelect.options[i].getAttribute('data-cif'));
+                if (oc && oc === q) {
+                    empSelect.selectedIndex = i;
+                    break;
+                }
+            }
+        });
+    })();
 </script>
 
 </body>

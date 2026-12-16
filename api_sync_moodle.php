@@ -18,6 +18,8 @@ require_once 'includes/auth.php';
 require_once 'includes/config.php';
 require_once 'includes/moodle_api.php';
 
+require_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR], true);
+
 $af_id = (int)($_GET['id'] ?? ($_GET['af_id'] ?? 0));
 $grupo_id_param = (int)($_GET['grupo_id'] ?? 0);
 $alumno_id_param = (int)($_GET['alumno_id'] ?? 0);
@@ -72,13 +74,13 @@ try {
     // 2. Obtener el Grupo local (específico si viene por parámetro, o el primero)
     $grupo = null;
     if ($grupo_id_param > 0) {
-        $stmtG = $pdo->prepare("SELECT id, id_plataforma, codigo_plat, codigo_plataforma, usuario_gestor, contrasena_gestor, tutor_id, tutor_id_2, tutor_reserva_id, fecha_inicio, fecha_fin FROM grupos WHERE id = ? AND accion_id = ?");
+        $stmtG = $pdo->prepare("SELECT id, numero_grupo, id_plataforma, codigo_plat, codigo_plataforma, usuario_gestor, contrasena_gestor, tutor_id, tutor_id_2, tutor_reserva_id, fecha_inicio, fecha_fin FROM grupos WHERE id = ? AND accion_id = ?");
         $stmtG->execute([$grupo_id_param, $af_id]);
         $grupo = $stmtG->fetch();
     }
 
     if (!$grupo) {
-        $stmtG = $pdo->prepare("SELECT id, id_plataforma, codigo_plat, codigo_plataforma, usuario_gestor, contrasena_gestor, tutor_id, tutor_id_2, tutor_reserva_id, fecha_inicio, fecha_fin FROM grupos WHERE accion_id = ? ORDER BY id ASC LIMIT 1");
+        $stmtG = $pdo->prepare("SELECT id, numero_grupo, id_plataforma, codigo_plat, codigo_plataforma, usuario_gestor, contrasena_gestor, tutor_id, tutor_id_2, tutor_reserva_id, fecha_inicio, fecha_fin FROM grupos WHERE accion_id = ? ORDER BY id ASC LIMIT 1");
         $stmtG->execute([$af_id]);
         $grupo = $stmtG->fetch();
     }
@@ -89,6 +91,7 @@ try {
         $grupo_id_local = $pdo->lastInsertId();
         $grupo = [
             'id' => $grupo_id_local,
+            'numero_grupo' => '1',
             'id_plataforma' => null,
             'codigo_plat' => null,
             'codigo_plataforma' => null,
@@ -221,7 +224,13 @@ try {
         $stmt = $pdo->prepare("SELECT a.*, m.id as mat_id, m.grupo_id as mat_grupo_id 
                                FROM matriculas m 
                                JOIN alumnos a ON m.alumno_id = a.id 
-                               WHERE m.grupo_id = ?");
+                               WHERE m.grupo_id = ?
+                               AND (m.estado IS NULL OR UPPER(m.estado) != 'BAJA')
+                               AND a.email NOT LIKE '%@avefp.es'
+                               AND a.nombre NOT LIKE '%Inspector%'
+                               AND a.nombre NOT LIKE '%SEPE%'
+                               AND a.dni NOT LIKE 'e25%'
+                               AND a.dni NOT LIKE 'e24%'");
         $stmt->execute([$grupo_id_local]);
         $alumnos = $stmt->fetchAll();
     }
@@ -241,6 +250,7 @@ try {
             'firstname' => $alumno['nombre'],
             'lastname' => $lastname,
             'email' => $alumno['email'],
+            'dni' => $alumno['dni'] ?? '',
             'username' => $username,
             'password' => $password
         ];
@@ -325,12 +335,18 @@ try {
                     }
                     
                     if ($moodleTutorId) {
+                        if (empty($tutor_user['moodle_user_id'])) {
+                            $pdo->prepare("UPDATE usuarios SET moodle_user_id = ? WHERE id = ?")->execute([$moodleTutorId, $tid]);
+                        }
                         $moodle->enrolUser($moodleTutorId, $courseId, 3);
+                        if (!empty($moodleGroupId)) {
+                            $moodle->addUserToGroup((int)$moodleGroupId, (int)$moodleTutorId);
+                        }
                         $tutors_synced[] = $tutor_user['nombre'];
                     }
                 }
             } catch (Exception $tutorEx) {
-                // Silencioso, continuamos con el siguiente tutor
+                $student_errors[] = "Error Tutor ($tid): " . $tutorEx->getMessage();
             }
         }
         if (!empty($tutors_synced)) {
@@ -345,11 +361,12 @@ try {
     $finished_suffix = $is_finished ? " (Curso finalizado: alumnos suspendidos en Moodle)" : " (Curso activo)";
     $err_suffix = !empty($student_errors) ? (" [Avisos: " . implode('; ', $student_errors) . "]") : "";
     
+    $grupoLabel = !empty($grupo['numero_grupo']) ? ('Grupo ' . $grupo['numero_grupo']) : ('Grupo ID ' . $grupo_id_local);
     ob_clean();
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode([
         'success' => true, 
-        'message' => "Sincronización exitosa. Curso ID: $courseId, Alumnos sincronizados: $syncCount" . $finished_suffix . $err_suffix . $gestor_msg . $tutor_msg
+        'message' => "Sincronización exitosa ($grupoLabel). Curso ID: $courseId, Alumnos sincronizados: $syncCount" . $finished_suffix . $err_suffix . $gestor_msg . $tutor_msg
     ]);
 
 } catch (Exception $e) {

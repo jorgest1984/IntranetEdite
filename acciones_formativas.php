@@ -84,17 +84,18 @@ if (!empty($_GET['plan_id'])) {
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && !empty($_GET)) {
     $searched = true;
     $params = [];
-    $sql = "SELECT af.*, c.nombre_largo as titulo, c.moodle_id as curso_moodle_id, p.nombre as nombre_plan,
+    $sql = "SELECT af.*, COALESCE(NULLIF(TRIM(af.titulo), ''), c.nombre_largo) as titulo, c.moodle_id as curso_moodle_id, p.nombre as nombre_plan,
             (SELECT COUNT(*) FROM matriculas m 
-             JOIN grupos g ON m.grupo_id = g.id 
-             WHERE g.accion_id = af.id) as participantes
+             LEFT JOIN grupos g ON m.grupo_id = g.id 
+             WHERE COALESCE(m.accion_id, g.accion_id) = af.id) as participantes
             FROM acciones_formativas af
-            JOIN cursos c ON af.curso_id = c.id
+            LEFT JOIN cursos c ON af.curso_id = c.id
             LEFT JOIN planes p ON af.plan_id = p.id
             WHERE 1=1";
 
     if (!empty($_GET['nombre'])) {
-        $sql .= " AND c.nombre_largo LIKE ?";
+        $sql .= " AND (af.titulo LIKE ? OR c.nombre_largo LIKE ?)";
+        $params[] = "%" . $_GET['nombre'] . "%";
         $params[] = "%" . $_GET['nombre'] . "%";
     }
     if (!empty($_GET['convocatoria_id'])) {
@@ -351,49 +352,69 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && !empty($_GET)) {
 
         /* Form Styles for Tab */
         .form-card-tab {
-            background: var(--glass-bg);
-            backdrop-filter: var(--glass-blur);
-            -webkit-backdrop-filter: var(--glass-blur);
-            border: 1px solid var(--glass-border);
-            padding: 30px;
+            background: var(--v2-surface, #ffffff);
+            border: 1px solid var(--v2-border, var(--glass-border));
+            padding: 20px 24px;
             border-radius: 16px;
-            box-shadow: var(--glass-shadow);
+            max-width: 1040px;
+            margin: 0 auto;
+            box-shadow: var(--v2-shadow-sm, var(--glass-shadow));
         }
         
         .section-title-tab {
             color: var(--primary-color);
-            font-size: 0.85rem;
+            font-size: 0.82rem;
             font-weight: 800;
             text-transform: uppercase;
-            border-bottom: 2px solid var(--border-color);
-            padding-bottom: 8px;
-            margin: 25px 0 15px 0;
+            letter-spacing: 0.04em;
+            border-bottom: 1px solid var(--v2-border, var(--border-color));
+            padding-bottom: 7px;
+            margin: 14px 0 12px 0;
             display: flex;
             align-items: center;
-            gap: 10px;
+            gap: 8px;
+        }
+        .section-title-tab:first-of-type {
+            margin-top: 0;
         }
         
         .grid-form-tab {
             display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 20px;
+            grid-template-columns: repeat(12, minmax(0, 1fr));
+            gap: 12px 14px;
+            align-items: end;
+        }
+        
+        .form-group-tab {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            min-width: 0;
         }
         
         .form-group-tab label {
             display: block;
-            font-size: 0.75rem;
-            font-weight: 700;
-            color: var(--text-muted);
-            margin-bottom: 5px;
+            font-size: 0.72rem !important;
+            font-weight: 700 !important;
+            color: var(--v2-ink-2, var(--text-muted)) !important;
+            margin: 0 !important;
             text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+        
+        .form-group-tab .form-control {
+            width: 100% !important;
+            min-height: 40px;
+            box-sizing: border-box !important;
+            padding: 0.45rem 0.8rem !important;
         }
         
         .moodle-sync-box-tab {
-            background: rgba(0, 108, 228, 0.05);
-            border: 1px solid var(--border-color);
-            padding: 20px;
-            border-radius: 12px;
-            margin-top: 25px;
+            background: rgba(37, 99, 235, 0.06);
+            border: 1px solid rgba(37, 99, 235, 0.18);
+            padding: 11px 15px;
+            border-radius: 11px;
+            margin-top: 16px;
             display: flex;
             align-items: center;
             gap: 12px;
@@ -698,7 +719,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && !empty($_GET)) {
                                             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px;">
                                                 <small style="color: var(--text-muted); font-weight: 600;"><?= htmlspecialchars($row['nombre_plan'] ?? 'Sin Plan') ?></small>
                                                 <?php 
-                                                $mCourseId = !empty($row['curso_moodle_id']) ? $row['curso_moodle_id'] : $row['id_plataforma'];
+                                                $mCourseId = !empty($row['id_plataforma']) ? $row['id_plataforma'] : $row['curso_moodle_id'];
                                                 if (!empty($mCourseId)): ?>
                                                     <div style="display: inline-flex; align-items: center; gap: 4px;">
                                                         <a href="https://aulavirtual.grupoefp.es/course/view.php?id=<?= $mCourseId ?>" target="_blank" style="display: inline-flex; align-items: center; gap: 4px; background: rgba(234, 88, 12, 0.1); color: #ea580c; border: 1px solid rgba(234, 88, 12, 0.3); padding: 2px 8px; border-radius: 6px; font-size: 0.68rem; font-weight: 800; text-decoration: none;" title="Abrir curso en Aula Virtual Moodle">
@@ -740,6 +761,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && !empty($_GET)) {
                                                 <a href="ficha_accion_formativa.php?id=<?= $row['id'] ?>" class="btn-action" style="color: #6366f1;" title="Ficha Acción Formativa">
                                                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                                                 </a>
+                                                <a href="editar_unidades.php?id=<?= $row['id'] ?>" class="btn-action" style="color: #0284c7;" title="Unidades Didácticas">
+                                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
+                                                </a>
                                                 <a href="imprimir_contenidos.php?id_accion=<?= $row['id'] ?>" target="_blank" class="btn-action" style="color: #dc2626;" title="Imprimir Contenidos">
                                                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
                                                 </a>
@@ -756,7 +780,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && !empty($_GET)) {
                                                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="17" y1="11" x2="23" y2="11"></line></svg>
                                                 </a>
                                                 <?php 
-                                                $mCourseId = !empty($row['curso_moodle_id']) ? $row['curso_moodle_id'] : $row['id_plataforma'];
+                                                $mCourseId = !empty($row['id_plataforma']) ? $row['id_plataforma'] : $row['curso_moodle_id'];
                                                 ?>
                                                 <button type="button" 
                                                         class="btn-action" 
@@ -808,33 +832,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && !empty($_GET)) {
                 </div>
                 
                 <div class="grid-form-tab">
-                    <div class="form-group-tab" style="grid-column: span 2;">
+                    <div class="form-group-tab" style="grid-column: span 6;">
                         <label>Título Completo del Curso:</label>
                         <input type="text" name="titulo" class="form-control" placeholder="Ej: Gestión de Equipos de Trabajo" required>
                     </div>
-                    <div class="form-group-tab">
+                    <div class="form-group-tab" style="grid-column: span 3;">
                         <label>Nombre Corto / Abrev:</label>
                         <input type="text" name="abreviatura" class="form-control" placeholder="Ej: GET-2024" required>
                     </div>
-                    <div class="form-group-tab">
+                    <div class="form-group-tab" style="grid-column: span 3;">
                         <label>Nº de Acción (Código):</label>
                         <input type="text" name="num_accion" class="form-control" placeholder="0001">
                     </div>
                 </div>
 
                 <div class="section-title-tab">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
                     Configuración Didáctica
                 </div>
 
                 <div class="grid-form-tab">
-                    <div class="form-group-tab">
+                    <div class="form-group-tab" style="grid-column: span 3;">
                         <label>Plan Estratégico:</label>
-                        <select class="form-control" disabled style="opacity: 0.7;">
+                        <select class="form-control" disabled style="opacity: 0.75;">
                             <option><?= htmlspecialchars($current_plan_name) ?></option>
                         </select>
                     </div>
-                    <div class="form-group-tab">
+                    <div class="form-group-tab" style="grid-column: span 3;">
                         <label>Modalidad:</label>
                         <select name="modalidad" class="form-control">
                             <option value="TELEFORMACIÓN">TELEFORMACIÓN</option>
@@ -843,11 +867,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && !empty($_GET)) {
                             <option value="AULA VIRTUAL">AULA VIRTUAL</option>
                         </select>
                     </div>
-                    <div class="form-group-tab">
-                        <label>Duración (Horas Totales):</label>
+                    <div class="form-group-tab" style="grid-column: span 2;">
+                        <label>Horas Totales:</label>
                         <input type="number" name="duracion" class="form-control" value="60">
                     </div>
-                    <div class="form-group-tab">
+                    <div class="form-group-tab" style="grid-column: span 4;">
                         <label>Familia Profesional:</label>
                         <select name="familia_profesional" class="form-control">
                             <option value=""></option>
@@ -892,7 +916,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && !empty($_GET)) {
                     </div>
                 </div>
 
-                <div style="margin-top: 30px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                <div style="margin-top: 18px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
                     <button type="button" class="btn" onclick="scrollToTop()" style="background: #dc2626; color: #ffffff; border: none; font-weight: 700; display: inline-flex; align-items: center; gap: 8px; padding: 0.65rem 1.5rem; border-radius: 8px; box-shadow: 0 4px 14px rgba(220, 38, 38, 0.3); cursor: pointer; transition: all 0.2s;">
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>
                         Volver arriba

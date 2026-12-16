@@ -82,7 +82,7 @@ try {
     // 4. Obtener los alumnos matriculados en la Acción Formativa (o grupo específico si se proporcionó grupo_id)
     // que posean un moodle_user_id válido.
     // 4. Obtener todos los alumnos matriculados en la Acción Formativa (o grupo específico si se proporcionó grupo_id)
-    $sqlAlumnos = "SELECT DISTINCT a.id as alumno_id, a.moodle_user_id, a.email, a.plat_usuario, a.dni, a.nombre, a.primer_apellido, a.segundo_apellido, m.id as matricula_id 
+    $sqlAlumnos = "SELECT DISTINCT a.id as alumno_id, a.moodle_user_id, a.email, a.plat_usuario, a.dni, a.nombre, a.primer_apellido, a.segundo_apellido, m.id as matricula_id, m.estado as matricula_estado, m.fecha_abandono 
                    FROM matriculas m 
                    JOIN alumnos a ON m.alumno_id = a.id 
                    JOIN grupos g ON m.grupo_id = g.id 
@@ -111,6 +111,7 @@ try {
     // Mapeo de moodle_user_id a la matricula_id local para poder guardar los datos
     $moodleUserIds = [];
     $matriculaMap = [];
+    $matriculaAbandonoMap = [];
     foreach ($alumnos as $al) {
         $muid = (int)($al['moodle_user_id'] ?? 0);
         
@@ -128,6 +129,8 @@ try {
         if ($muid > 0) {
             $moodleUserIds[] = $muid;
             $matriculaMap[$muid] = (int)$al['matricula_id'];
+            $estUp = strtoupper(trim((string)($al['matricula_estado'] ?? '')));
+            $matriculaAbandonoMap[$muid] = (strpos($estUp, 'ABANDONO') !== false || strpos($estUp, 'BAJA') !== false || !empty($al['fecha_abandono']));
         }
     }
 
@@ -149,7 +152,7 @@ try {
     $updateStmt = $pdo->prepare("UPDATE matriculas SET 
                                     moodle_first_access = ?, 
                                     moodle_last_access = ?, 
-                                    moodle_connected_time = ?, 
+                                    moodle_connected_time = GREATEST(COALESCE(moodle_connected_time, 0), ?), 
                                     moodle_progress = ?, 
                                     moodle_m1_completed = ?,
                                     moodle_m2_completed = ?,
@@ -177,6 +180,11 @@ try {
         if (isset($matriculaMap[$moodleUserId])) {
             $matriculaId = $matriculaMap[$moodleUserId];
             
+            // Si la matrícula figura como Abandono/Baja, siempre es NO APTO
+            if (!empty($matriculaAbandonoMap[$moodleUserId])) {
+                $data['aptitud'] = 'NO APTO';
+            }
+
             // Regla especial solicitada por el usuario: si M1 y M2 comparten bloque (ej. curso de Igualdad), marcar M2 automáticamente al marcar M1
             if ($m1m2_agrupados && $data['m1_completed'] === 1) {
                 $data['m2_completed'] = 1;

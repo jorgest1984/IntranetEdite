@@ -7,6 +7,7 @@ error_reporting(E_ALL);
 if (ob_get_level()) ob_end_clean();
 
 require_once 'includes/auth.php';
+require_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_LECTURA, ROLE_ADMINISTRATIVO, ROLE_PRACTICAS]);
 require_once 'includes/config.php';
 require_once 'includes/fpdf/fpdf.php';
 

@@ -1,6 +1,7 @@
 <?php
 // transferencias_sepa.php
 require_once 'includes/auth.php';
+require_permission([ROLE_ADMIN, ROLE_ADMINISTRATIVO]);
 ?>
 <!DOCTYPE html>
 <html lang="es">

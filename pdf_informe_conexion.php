@@ -5,6 +5,7 @@ ini_set('display_startup_errors', 1);
 error_reporting(E_ALL);
 
 require_once 'includes/auth.php';
+require_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_LECTURA, ROLE_ADMINISTRATIVO, ROLE_PRACTICAS]);
 require_once 'includes/config.php';
 require_once 'includes/moodle_db.php';
 require_once 'includes/fpdf/fpdf.php';
@@ -49,26 +50,9 @@ $courseMoodleId = (int)$grupo['course_moodle_id'];
 $moodleDb = new MoodleDB();
 $moodleConnected = $moodleDb->isConnected();
 
+$timeData = ['events' => [], 'scorm_seconds' => [], 'scorm_last_ts' => []];
 if ($moodleConnected && !empty($moodleUserIds)) {
-    try {
-        $mpdo = $moodleDb->getPDO();
-        $prefix = defined('MOODLE_DB_PREFIX') ? MOODLE_DB_PREFIX : 'avefp_';
-        
-        $placeholders = implode(',', array_fill(0, count($moodleUserIds), '?'));
-        $sqlLogs = "SELECT userid, timecreated 
-                    FROM {$prefix}logstore_standard_log 
-                    WHERE courseid = ? AND userid IN ($placeholders) 
-                    ORDER BY userid ASC, timecreated ASC";
-        $stmtLogs = $mpdo->prepare($sqlLogs);
-        $params = array_merge([$courseMoodleId], $moodleUserIds);
-        $stmtLogs->execute($params);
-        
-        while ($row = $stmtLogs->fetch(PDO::FETCH_ASSOC)) {
-            $user_logs[(int)$row['userid']][] = (int)$row['timecreated'];
-        }
-    } catch (Exception $e) {
-        // Fallback
-    }
+    $timeData = $moodleDb->fetchCourseEventsAndScormTime($courseMoodleId, $moodleUserIds);
 }
 
 // Helpers
@@ -100,50 +84,29 @@ function pdf_utf8_to_iso($str) {
     return @utf8_decode($str);
 }
 
-// 4. Calcular sesiones
+// 4. Calcular sesiones (incluyendo tiempo real de estudio SCORM)
 $student_sessions = [];
 foreach ($alumnos as $al) {
     $muid = (int)$al['moodle_user_id'];
-    $times = isset($user_logs[$muid]) ? $user_logs[$muid] : [];
+    $evts = $timeData['events'][$muid] ?? [];
+    $scormSec = $timeData['scorm_seconds'][$muid] ?? 0;
+    $scormLastTs = $timeData['scorm_last_ts'][$muid] ?? 0;
+    $calc = MoodleDB::calculateSessionsFromEvents($evts, $scormSec, $scormLastTs);
+
     $sessions = [];
-    $total_seconds = 0;
-    
-    if (!empty($times)) {
-        sort($times);
-        $current_start = $times[0];
-        $current_last = $times[0];
-        $n = count($times);
-        
-        for ($i = 1; $i < $n; $i++) {
-            $diff = $times[$i] - $current_last;
-            if ($diff < 1800) {
-                $current_last = $times[$i];
-            } else {
-                $approx = $current_last - $current_start + 120;
-                $sessions[] = [
-                    'date' => date('d/m/Y', $current_start),
-                    'day' => pdf_get_day_of_week_es($current_start),
-                    'start_time' => date('H:i', $current_start),
-                    'approx' => $approx,
-                    'adjusted' => $approx
-                ];
-                $total_seconds += $approx;
-                
-                $current_start = $times[$i];
-                $current_last = $times[$i];
-            }
-        }
-        $approx = $current_last - $current_start + 120;
+    foreach ($calc['sessions'] as $s) {
+        $startTs = $s['start'];
+        $approx = $s['duration'];
         $sessions[] = [
-            'date' => date('d/m/Y', $current_start),
-            'day' => pdf_get_day_of_week_es($current_start),
-            'start_time' => date('H:i', $current_start),
+            'date' => date('d/m/Y', $startTs),
+            'day' => pdf_get_day_of_week_es($startTs) . (!empty($s['is_scorm_extra']) ? ' (SCORM)' : ''),
+            'start_time' => date('H:i', $startTs),
             'approx' => $approx,
             'adjusted' => $approx
         ];
-        $total_seconds += $approx;
     }
-    
+    $total_seconds = $calc['total_seconds'];
+
     $student_sessions[$al['alumno_id']] = [
         'sessions' => $sessions,
         'total_seconds' => $total_seconds

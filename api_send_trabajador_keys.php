@@ -5,7 +5,7 @@ require_once 'includes/smtp_mailer.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
-if (!has_permission([ROLE_ADMIN])) {
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_ADMINISTRATIVO, ROLE_PRACTICAS])) {
     echo json_encode(['success' => false, 'error' => 'No tienes permisos para realizar esta acción.']);
     exit();
 }
@@ -18,6 +18,16 @@ $body = trim($_POST['body'] ?? '');
 
 if (!$id) {
     echo json_encode(['success' => false, 'error' => 'ID de trabajador no especificado.']);
+    exit();
+}
+
+// Protección estricta de la cuenta principal del administrador (id=1 / admin)
+if (is_protected_superadmin_target($id, $pdo)) {
+    audit_log($pdo, 'INTENTO_BLOQUEADO_ADMIN', 'usuarios', (int)$id, null, [
+        'origen' => 'api_send_trabajador_keys.php',
+        'motivo' => 'Intento de cambiar/enviar claves de la cuenta principal de administrador'
+    ]);
+    echo json_encode(['success' => false, 'error' => 'Acción bloqueada: nadie puede modificar ni restablecer las claves del administrador principal.']);
     exit();
 }
 

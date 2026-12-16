@@ -3,6 +3,8 @@
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/config.php';
 
+require_permission([ROLE_ADMIN]);
+
 // Desactivar cualquier salida previa
 ob_start();
 
@@ -35,7 +37,13 @@ try {
     $nif = 'ERR_DB';
 }
 
-$ext = pathinfo($file['name'], PATHINFO_EXTENSION);
+$ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+$allowedExt = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'doc', 'docx'];
+if (!in_array($ext, $allowedExt, true)) {
+    ob_end_clean();
+    http_response_code(400);
+    die("Error: Formato de archivo no permitido.");
+}
 $nuevo_nombre = $nif . "-" . $tipo_doc . "." . $ext;
 $base_dir = realpath(__DIR__ . '/..');
 $ruta_relativa = "docs/profesorado/" . $nuevo_nombre;

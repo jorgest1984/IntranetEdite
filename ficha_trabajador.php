@@ -98,6 +98,17 @@ $cv_actions = [
 // PROCESAR POST
 if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
     $action = $_POST['action'];
+
+    // Protección estricta: nadie puede modificar NADA de la cuenta del administrador principal (id=1 / admin)
+    if (is_protected_superadmin_target($id, $pdo)) {
+        audit_log($pdo, 'INTENTO_BLOQUEADO_ADMIN', 'usuarios', $id, null, [
+            'origen' => 'ficha_trabajador.php',
+            'action' => $action
+        ]);
+        header("Location: ficha_trabajador.php?id=$id&tab=" . urlencode($active_tab) . "&error=" . urlencode("Acceso denegado: nadie puede modificar ningún dato del administrador principal."));
+        exit();
+    }
+
     try {
         if (isset($cv_actions[$action])) {
             $table = $cv_actions[$action]['table'];
@@ -173,6 +184,14 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
                 header("Location: ficha_trabajador.php?id=$id&tab=" . ($active_tab ?? 'personales') . "&error=" . urlencode("Error al importar foto de Moodle: " . $e->getMessage()));
                 exit();
             }
+        }
+
+        if ($action == 'update_observaciones_cv') {
+            $obs = $_POST['observaciones_personales'] ?? '';
+            $stmtObs = $pdo->prepare("UPDATE profesorado_detalles SET observaciones_personales = ? WHERE usuario_id = ?");
+            $stmtObs->execute([$obs, $id]);
+            header("Location: ficha_trabajador.php?id=$id&tab=" . ($_GET['tab'] ?? 'cv') . "&success=1");
+            exit();
         }
 
         if ($action == 'update_personales') {
@@ -268,6 +287,26 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
                 $stmt->execute([$_POST['nombre'] ?? '', $apellidos_full, $centro_id, $id]);
             }
 
+            // Normalizar fechas para evitar SQLSTATE[22007] (ej. si llega '2027' o 'DD/MM/YYYY')
+            $normalizeDate = function($val, $yearAsEndOfYear = false) {
+                $val = trim((string)($val ?? ''));
+                if ($val === '') return null;
+                if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $val)) {
+                    $p = explode('-', $val);
+                    return checkdate((int)$p[1], (int)$p[2], (int)$p[0]) ? $val : null;
+                }
+                if (preg_match('/^(\d{2})[\/\-](\d{2})[\/\-](\d{4})$/', $val, $m)) {
+                    return checkdate((int)$m[2], (int)$m[1], (int)$m[3]) ? ($m[3] . '-' . $m[2] . '-' . $m[1]) : null;
+                }
+                if ($yearAsEndOfYear && preg_match('/^\d{4}$/', $val)) {
+                    return $val . '-12-31';
+                }
+                return null;
+            };
+
+            $fecha_nacimiento_clean = $normalizeDate($_POST['fecha_nacimiento'] ?? null, false);
+            $activo_hasta_clean = $normalizeDate($_POST['activo_hasta'] ?? null, true);
+
             // Actualizar tabla profesorado_detalles (datos extendidos)
             $obs = $_POST['observaciones_personales'] ?? '';
             $stmtDet = $pdo->prepare("UPDATE profesorado_detalles SET 
@@ -299,7 +338,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
                 $_POST['email2'] ?? null,
                 $_POST['skype'] ?? null,
                 $_POST['sexo'] ?? null,
-                $_POST['fecha_nacimiento'] ?: null, 
+                $fecha_nacimiento_clean, 
                 $_POST['nombre_via'] ?? null, 
                 $_POST['cp_trabajador'] ?? null, 
                 $_POST['localidad_trabajador'] ?? null, 
@@ -308,11 +347,25 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
                 $_POST['apellido2'] ?? null,
                 $_POST['num_ss'] ?? null,
                 $_POST['cuenta_bancaria'] ?? null,
-                $_POST['activo_hasta'] ?: null,
-                ($_POST['nuestro'] == 'SI' ? 1 : 0),
+                $activo_hasta_clean,
+                (($_POST['nuestro'] ?? '') == 'SI' ? 1 : 0),
                 $centro_nombre,
                 $obs, 
                 $id
+            ]);
+            audit_log($pdo, 'TRABAJADOR_PERSONALES_ACTUALIZADO', 'usuarios', $id, [
+                'nombre' => $trabajador['nombre'] ?? '',
+                'apellidos' => $trabajador['apellidos'] ?? '',
+                'email' => $trabajador['email'] ?? '',
+                'dni' => $prof['dni'] ?? '',
+                'telefono' => $prof['telefono'] ?? ''
+            ], [
+                'nombre' => $_POST['nombre'] ?? '',
+                'apellidos' => $apellidos_full ?? '',
+                'email' => trim($_POST['email'] ?? ($trabajador['email'] ?? '')),
+                'dni' => $_POST['dni'] ?? '',
+                'telefono' => $_POST['telefono'] ?? '',
+                'activo_hasta' => $activo_hasta_clean
             ]);
             header("Location: ficha_trabajador.php?id=$id&tab=" . ($_GET['tab'] ?? 'personales') . "&success=1");
             exit();
@@ -384,6 +437,16 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
             $params[] = $id;
             
             $pdo->prepare($sql)->execute($params);
+            audit_log($pdo, 'TRABAJADOR_CUENTA_ACTUALIZADA', 'usuarios', $id, [
+                'username' => $trabajador['username'] ?? '',
+                'rol_id' => $trabajador['rol_id'] ?? null,
+                'activo' => $trabajador['activo'] ?? null
+            ], [
+                'username' => $username,
+                'rol_id' => $rol_id,
+                'activo' => $activo,
+                'password_changed' => !empty($password)
+            ]);
             header("Location: ficha_trabajador.php?id=$id&tab=cuenta&success=1");
             exit();
         }
@@ -571,19 +634,24 @@ $tareas = $stmt_tareas->fetchAll();
         }
         .tab-btn.active { background: white; color: #1e40af; font-weight: 700; box-shadow: inset 0 2px 0 #1e40af; border-bottom-color: white; }
         .tab-panel { background: white; padding: 2rem; border: 1px solid var(--border-color); border-top: none; border-radius: 0 0 8px 8px; }
-        .form-premium-grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 1rem; }
-        .form-group { display: flex; flex-direction: column; gap: 0.4rem; }
+        .form-premium-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 1rem; }
+        .form-group { display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
         .form-group label { font-size: 0.75rem; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: 0.025em; }
         .form-group input, .form-group select, .form-group textarea {
             padding: 0.6rem 0.75rem; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9rem;
             color: #1e293b; background-color: #fff; transition: border-color 0.2s;
+            width: 100%; min-width: 0; box-sizing: border-box;
         }
         .form-group input:focus { outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1); }
-        .email-wrapper { display: flex; gap: 0.5rem; align-items: center; }
+        .email-wrapper { display: flex; gap: 0.5rem; align-items: center; width: 100%; min-width: 0; }
+        .email-wrapper input { flex: 1 1 auto; min-width: 0; width: 100%; }
         .btn-yellow-icon {
-            background: #fef08a; border: 1px solid #facc15; padding: 0.5rem; border-radius: 6px; cursor: pointer;
-            display: flex; align-items: center; justify-content: center; transition: all 0.2s;
+            background: #fef08a; border: 1px solid #facc15; padding: 0.5rem 0.9rem; border-radius: 8px; cursor: pointer;
+            display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem; transition: all 0.2s;
+            flex-shrink: 0; width: auto; min-width: 38px; min-height: 38px; box-sizing: border-box;
+            white-space: nowrap; line-height: 1.2; text-decoration: none;
         }
+        .email-wrapper .btn-yellow-icon { width: 38px; height: 38px; padding: 0.5rem; }
         .btn-yellow-icon:hover { background: #fde047; }
         .btn-yellow-icon svg { width: 16px; height: 16px; fill: #854d0e; }
         .radio-group-premium { display: flex; gap: 1.5rem; font-size: 0.85rem; color: #0f172a; padding: 0.5rem 0; }
@@ -1153,10 +1221,10 @@ $tareas = $stmt_tareas->fetchAll();
                             <input type="text" name="telefono_empresa" value="<?= htmlspecialchars($prof['telefono_empresa'] ?? '') ?>" style="max-width: 200px;">
                         </div>
 
-                        <div class="form-group" style="grid-column: span 5;">
+                        <div class="form-group" style="grid-column: span 6;">
                             <label>E-mail (Acceso/Notificaciones):</label>
                             <div class="email-wrapper">
-                                <input type="email" name="email" value="<?= htmlspecialchars($trabajador['email'] ?? '') ?>" required style="background:#ffffff; color:#1e293b;">
+                                <input type="email" name="email" value="<?= htmlspecialchars($trabajador['email'] ?? '') ?>" required>
                                 <?php if (!empty($trabajador['email'])): ?>
                                     <a href="mailto:<?= htmlspecialchars($trabajador['email']) ?>" class="btn-yellow-icon" title="Enviar email" style="display: inline-flex; align-items: center; justify-content: center;">
                                         <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z"/></svg>
@@ -1164,7 +1232,7 @@ $tareas = $stmt_tareas->fetchAll();
                                 <?php endif; ?>
                             </div>
                         </div>
-                        <div class="form-group" style="grid-column: span 4;">
+                        <div class="form-group" style="grid-column: span 6;">
                             <label>E-mail personal:</label>
                             <div class="email-wrapper">
                                 <input type="email" name="email2" value="<?= htmlspecialchars($prof['email2'] ?? '') ?>">
@@ -1172,10 +1240,6 @@ $tareas = $stmt_tareas->fetchAll();
                                     <svg viewBox="0 0 24 24"><path d="M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z"/></svg>
                                 </button>
                             </div>
-                        </div>
-                        <div class="form-group" style="grid-column: span 3;">
-                            <label>Skype:</label>
-                            <input type="text" name="skype" value="<?= htmlspecialchars($prof['skype'] ?? '') ?>">
                         </div>
                         <div class="form-group" style="grid-column: span 6;">
                             <label>Centro de trabajo asignado:</label>
@@ -1200,7 +1264,7 @@ $tareas = $stmt_tareas->fetchAll();
 
                         <div class="form-group" style="grid-column: span 4;">
                             <label>Activo hasta:</label>
-                            <input type="text" name="activo_hasta" value="<?= htmlspecialchars($prof['activo_hasta'] ?? '') ?>" placeholder="AAAA">
+                            <input type="date" name="activo_hasta" value="<?= htmlspecialchars($prof['activo_hasta'] ?? '') ?>">
                         </div>
                         <div class="form-group" style="grid-column: span 8;">
                             <label>Nuestro:</label>
@@ -1228,10 +1292,10 @@ $tareas = $stmt_tareas->fetchAll();
             <div id="tab-profesorado" style="<?= $active_tab == 'profesorado' ? '' : 'display:none;' ?>">
                 
                 <!-- Botones de Acción Superiores -->
-                <div style="display: flex; gap: 0.5rem; margin-bottom: 1rem; flex-wrap: wrap;">
-                    <button type="button" class="btn-yellow-icon" onclick="window.open('generar_certificado.php?id=<?= $id ?>', '_blank')" style="padding: 0.6rem 1.2rem; font-size: 0.8rem; font-weight: 600; color: #854d0e; cursor: pointer;">Certificado</button>
-                    <button type="button" id="btnSyncProfesorMoodle" class="btn-yellow-icon" onclick="syncProfesorMoodle(<?= $id ?>)" style="padding: 0.6rem 1.2rem; font-size: 0.8rem; font-weight: 600; color: #854d0e; cursor: pointer;"><i class="fas fa-chalkboard-teacher"></i> Crear/actualizar profesor en Aula Virtual</button>
-                    <button type="button" class="btn-yellow-icon" onclick="openModalDocumentos()" style="padding: 0.6rem 1.2rem; font-size: 0.8rem; font-weight: 600; color: #854d0e; cursor: pointer;">Subir documento</button>
+                <div style="display: flex; gap: 0.75rem; margin-bottom: 1.25rem; flex-wrap: wrap; align-items: center;">
+                    <button type="button" class="btn-yellow-icon" onclick="window.open('generar_certificado.php?id=<?= $id ?>', '_blank')" style="padding: 0.6rem 1.2rem; font-size: 0.85rem; font-weight: 600; color: #854d0e; cursor: pointer;">Certificado</button>
+                    <button type="button" id="btnSyncProfesorMoodle" class="btn-yellow-icon" onclick="syncProfesorMoodle(<?= $id ?>)" style="padding: 0.6rem 1.2rem; font-size: 0.85rem; font-weight: 600; color: #854d0e; cursor: pointer;"><i class="fas fa-chalkboard-teacher"></i> Crear/actualizar profesor en Aula Virtual</button>
+                    <button type="button" class="btn-yellow-icon" onclick="openModalDocumentos()" style="padding: 0.6rem 1.2rem; font-size: 0.85rem; font-weight: 600; color: #854d0e; cursor: pointer;">Subir documento</button>
                 </div>
 
                 <!-- Listado de Documentos Subidos -->
@@ -1621,7 +1685,7 @@ $tareas = $stmt_tareas->fetchAll();
                 <div style="margin-top: 3rem; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 1.5rem;">
                     <h3 style="color: #b91c1c; font-size: 0.9rem; text-transform: uppercase; margin-top: 0; margin-bottom: 1rem; border-bottom: 1px solid #fee2e2; padding-bottom: 0.5rem;">Otros Datos de Interés</h3>
                     <form method="POST" action="ficha_trabajador.php?id=<?= $id ?>&tab=cv">
-                        <input type="hidden" name="action" value="update_personales">
+                        <input type="hidden" name="action" value="update_observaciones_cv">
                         <textarea name="observaciones_personales" style="width: 100%; min-height: 120px; padding: 15px; border: 1px solid #cbd5e1; border-radius: 8px; font-family: inherit; font-size: 0.9rem; color: #1e293b; resize: vertical;" placeholder="Ingrese aquí congresos, publicaciones, méritos u otros datos relevantes..."><?= htmlspecialchars($prof['observaciones_personales'] ?? '') ?></textarea>
                         <div style="text-align: right; margin-top: 1rem;">
                             <button type="submit" class="btn-actualizar" style="margin: 0;">Actualizar Otros Datos</button>

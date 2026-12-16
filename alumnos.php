@@ -21,7 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
             'nombre' => trim($_POST['nombre'] ?? ''),
             'primer_apellido' => trim($_POST['primer_apellido'] ?? ''),
             'segundo_apellido' => trim($_POST['segundo_apellido'] ?? ''),
-            'dni' => trim($_POST['dni'] ?? ''),
+            'dni' => trim($_POST['dni'] ?? '') !== '' ? trim($_POST['dni']) : null,
             'comercial_id' => !empty($_POST['comercial_id']) ? $_POST['comercial_id'] : null,
             'bloqueado' => isset($_POST['bloqueado']) ? 1 : 0,
             'restringido' => isset($_POST['restringido']) ? 1 : 0,
@@ -54,7 +54,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
             'tardes_desde' => trim($_POST['tardes_desde'] ?? ''),
             'tardes_hasta' => trim($_POST['tardes_hasta'] ?? ''),
             'solo_los' => trim($_POST['solo_los'] ?? ''),
-            'email' => trim($_POST['email'] ?? ''),
+            'email' => trim($_POST['email'] ?? '') !== '' ? trim($_POST['email']) : null,
             'email_2' => trim($_POST['email_2'] ?? ''),
             'ultima_empresa_id' => !empty($_POST['ultima_empresa_id']) ? $_POST['ultima_empresa_id'] : null,
             'centro_trabajo' => trim($_POST['centro_trabajo'] ?? ''),
@@ -76,30 +76,35 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
         ];
 
         // Validaciones básicas locales
-        if (empty($data['nombre']) || empty($data['primer_apellido']) || empty($data['dni']) || empty($data['email'])) {
-            throw new Exception("Nombre, Primer Apellido, NIF y Email son obligatorios.");
+        if (empty($data['nombre']) || empty($data['primer_apellido'])) {
+            throw new Exception("Nombre y Primer Apellido son obligatorios.");
         }
 
-        // 1.5 Comprobar duplicados en local antes de seguir
-        $stmtCheckDni = $pdo->prepare("SELECT id FROM alumnos WHERE dni = ?");
-        $stmtCheckDni->execute([$data['dni']]);
-        if ($stmtCheckDni->rowCount() > 0) {
-            throw new Exception("Ya existe un alumno con el DNI '" . htmlspecialchars($data['dni']) . "' en el sistema.");
+        // 1.5 Comprobar duplicados en local antes de seguir (solo si se informaron)
+        if (!empty($data['dni'])) {
+            $stmtCheckDni = $pdo->prepare("SELECT id FROM alumnos WHERE dni = ?");
+            $stmtCheckDni->execute([$data['dni']]);
+            if ($stmtCheckDni->rowCount() > 0) {
+                throw new Exception("Ya existe un alumno con el DNI '" . htmlspecialchars($data['dni']) . "' en el sistema.");
+            }
         }
 
-        $stmtCheckEmail = $pdo->prepare("SELECT id FROM alumnos WHERE email = ?");
-        $stmtCheckEmail->execute([$data['email']]);
-        if ($stmtCheckEmail->rowCount() > 0) {
-            throw new Exception("Ya existe un alumno con el Email '" . htmlspecialchars($data['email']) . "' en el sistema.");
+        if (!empty($data['email'])) {
+            $stmtCheckEmail = $pdo->prepare("SELECT id FROM alumnos WHERE email = ?");
+            $stmtCheckEmail->execute([$data['email']]);
+            if ($stmtCheckEmail->rowCount() > 0) {
+                throw new Exception("Ya existe un alumno con el Email '" . htmlspecialchars($data['email']) . "' en el sistema.");
+            }
         }
 
-        // 2. Sincronización con Moodle (Opcional, no debe bloquear el registro local)
+        // 2. Sincronización con Moodle (Opcional, solo si hay email; no debe bloquear el registro local)
         $moodleUserId = null;
-        if ($moodle->isConfigured()) {
+        if ($moodle->isConfigured() && !empty($data['email'])) {
             try {
                 // Generar credenciales moodle si no vienen dadas
-                $username = !empty($data['plat_usuario']) ? $data['plat_usuario'] : strtolower(explode('@', $data['email'])[0]) . '_' . substr($data['dni'], -3);
-                $password = !empty($data['plat_clave']) ? $data['plat_clave'] : 'ef_' . strtoupper(substr($data['dni'], -4)) . '!' . rand(10,99);
+                $dniSuffix3 = !empty($data['dni']) ? substr($data['dni'], -3) : rand(100, 999);
+                $username = !empty($data['plat_usuario']) ? $data['plat_usuario'] : strtolower(explode('@', $data['email'])[0]) . '_' . $dniSuffix3;
+                $password = MoodleAPI::ensureStrongPassword($data['plat_clave'] ?? '', $data['dni'] ?: $username);
                 
                 // Buscar si existe
                 $moodleSearch = $moodle->getUsersByField('email', [$data['email']]);
@@ -151,9 +156,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
     }
 }
 
-// Control de pestaña activa
+// Control de pestaña activa (permitido también para Comerciales y Jefes Comerciales)
 $active_tab = 'listado';
-if (($_SERVER['REQUEST_METHOD'] == 'POST' || (isset($_GET['tab']) && $_GET['tab'] == 'nuevo')) && !has_permission([ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL])) {
+if ($_SERVER['REQUEST_METHOD'] == 'POST' || (isset($_GET['tab']) && $_GET['tab'] == 'nuevo')) {
     $active_tab = 'nuevo';
 }
 
@@ -183,8 +188,24 @@ try {
 
     if ($search !== '') {
         $where_filter = ($centro_filter !== "1=1") ? "AND ($centro_filter OR g.sede_id IS NULL)" : "";
-        $stmtList = $pdo->prepare("SELECT $distinct alumnos.* FROM alumnos $join_clause WHERE (alumnos.nombre LIKE :search OR alumnos.primer_apellido LIKE :search OR alumnos.segundo_apellido LIKE :search OR alumnos.dni LIKE :search OR alumnos.email LIKE :search) $where_filter ORDER BY alumnos.creado_en DESC LIMIT 500");
-        $stmtList->execute(['search' => "%$search%"]);
+        $cleanSearch = preg_replace('/[\s\-\.]+/', '', $search);
+        $cleanPhone = preg_replace('/^\+?34/', '', $cleanSearch);
+        $stmtList = $pdo->prepare("SELECT $distinct alumnos.* FROM alumnos $join_clause WHERE (
+                alumnos.nombre LIKE :search
+                OR alumnos.primer_apellido LIKE :search
+                OR alumnos.segundo_apellido LIKE :search
+                OR CONCAT(COALESCE(alumnos.nombre,''), ' ', COALESCE(alumnos.primer_apellido,''), ' ', COALESCE(alumnos.segundo_apellido,'')) LIKE :search
+                OR REPLACE(REPLACE(REPLACE(COALESCE(alumnos.dni,''), ' ', ''), '-', ''), '.', '') LIKE :cleanSearch
+                OR REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(alumnos.telefono,''), ' ', ''), '-', ''), '.', ''), '+34', '') LIKE :cleanPhone
+                OR REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(alumnos.telefono_empresa,''), ' ', ''), '-', ''), '.', ''), '+34', '') LIKE :cleanPhone
+                OR alumnos.email LIKE :search
+                OR COALESCE(alumnos.email_personal, '') LIKE :search
+            ) $where_filter ORDER BY alumnos.creado_en DESC LIMIT 500");
+        $stmtList->execute([
+            'search' => "%$search%",
+            'cleanSearch' => "%$cleanSearch%",
+            'cleanPhone' => '%' . ($cleanPhone !== '' ? $cleanPhone : $cleanSearch) . '%'
+        ]);
     } else {
         $where_filter = ($centro_filter !== "1=1") ? "WHERE ($centro_filter OR g.sede_id IS NULL)" : "";
         $stmtList = $pdo->query("SELECT $distinct alumnos.* FROM alumnos $join_clause $where_filter ORDER BY alumnos.creado_en DESC LIMIT 500");
@@ -391,56 +412,125 @@ $empresas = $pdo->query("SELECT id, nombre FROM empresas ORDER BY nombre ASC LIM
         }
 
         /* Tabla de Alumnos */
+        .table-scroll-wrapper {
+            width: 100%;
+            max-width: 100%;
+            position: relative;
+        }
+        .table-top-scroll {
+            overflow-x: auto;
+            overflow-y: hidden;
+            width: 100%;
+            height: 14px;
+            margin-bottom: 6px;
+        }
+        .table-top-scroll-inner {
+            height: 1px;
+        }
         .table-responsive {
             overflow-x: auto;
+            overflow-y: visible;
             width: 100%;
-            border-radius: 8px;
-            border: 1px solid var(--border-color);
-            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+            max-width: 100%;
+            border-radius: 16px;
+            border: 1px solid var(--v2-border, var(--border-color));
+            background: var(--v2-surface, #ffffff);
+            box-shadow: var(--v2-shadow-sm, 0 2px 8px rgba(15, 23, 42, 0.04));
             position: relative;
         }
         .table-custom {
             width: 100%;
-            min-width: 1100px;
-            border-collapse: separate; /* Required for sticky border styling */
+            min-width: 1120px;
+            table-layout: auto;
+            border-collapse: separate;
             border-spacing: 0;
-            font-size: 0.85rem;
+            font-size: 0.87rem;
             text-align: left;
         }
         .table-custom th {
-            background: #f8fafc;
-            padding: 1rem;
-            color: var(--text-color);
+            background: var(--v2-surface-2, #f8fafc);
+            padding: 0.9rem 0.95rem;
+            color: var(--v2-muted, #64748b);
             font-weight: 700;
-            border-bottom: 1px solid var(--border-color);
+            font-size: 0.72rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            border-bottom: 1px solid var(--v2-border, var(--border-color));
+            white-space: nowrap;
         }
         .table-custom td {
-            padding: 1rem;
-            border-bottom: 1px solid var(--border-color);
-            color: var(--text-color);
+            padding: 0.85rem 0.95rem;
+            border-bottom: 1px solid var(--v2-border, var(--border-color));
+            color: var(--v2-ink, var(--text-color));
             vertical-align: middle;
-            background-color: #ffffff;
+            background-color: var(--v2-surface, #ffffff);
         }
         .table-custom tr:last-child td {
             border-bottom: none;
         }
-        /* Sticky first column (Nombre Completo) */
-        .table-custom th:first-child,
-        .table-custom td:first-child {
-            position: sticky;
-            left: 0;
-            z-index: 10;
-            box-shadow: 2px 0 5px -2px rgba(0, 0, 0, 0.1);
-        }
-        .table-custom th:first-child {
-            background-color: #f8fafc;
-            z-index: 11;
-        }
-        .table-custom td:first-child {
-            background-color: #ffffff;
-        }
         .table-custom tr:hover td {
-            background-color: #f8fafc;
+            background-color: rgba(37, 99, 235, 0.04);
+        }
+        .dark-theme .table-custom th {
+            background-color: #111a2e !important;
+            color: #94a3b8 !important;
+        }
+        .dark-theme .table-custom td {
+            background-color: #0d1526 !important;
+            color: #e2e8f0 !important;
+        }
+        .dark-theme .table-custom tr:hover td {
+            background-color: #131f38 !important;
+        }
+        .alu-cell {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+        }
+        .alu-avatar {
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #2563eb, #0ea5e9);
+            color: #ffffff;
+            font-weight: 700;
+            font-size: 0.76rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .alu-name-link {
+            color: var(--v2-ink, #0f172a);
+            font-weight: 700;
+            text-decoration: none;
+            line-height: 1.3;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+        .dark-theme .alu-name-link {
+            color: #f1f5f9;
+        }
+        .alu-name-link:hover {
+            color: #2563eb;
+        }
+        .cell-empty {
+            color: #94a3b8;
+            font-weight: 500;
+        }
+        .cell-email {
+            max-width: 240px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            display: block;
+            color: var(--v2-ink-2, #334155);
+        }
+        .dark-theme .cell-email {
+            color: #cbd5e1;
         }
         
         /* Badges de Sincronización */
@@ -482,6 +572,108 @@ $empresas = $pdo->query("SELECT id, nombre FROM empresas ORDER BY nombre ASC LIM
             color: white;
             border-color: var(--primary-color);
         }
+        .btn-delete-alu {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 6px 11px;
+            background: #fef2f2;
+            color: #dc2626;
+            border: 1px solid #fca5a5;
+            border-radius: 7px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.18s ease;
+        }
+        .btn-delete-alu:hover {
+            background: #dc2626;
+            color: #ffffff;
+            border-color: #b91c1c;
+            box-shadow: 0 4px 12px rgba(220, 38, 38, 0.3);
+        }
+        /* Modal confirmación eliminar alumno */
+        .del-modal-backdrop {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(15, 23, 42, 0.65);
+            backdrop-filter: blur(4px);
+            z-index: 10000;
+            align-items: center;
+            justify-content: center;
+            padding: 1rem;
+        }
+        .del-modal-backdrop.open { display: flex; }
+        .del-modal-box {
+            background: var(--v2-surface, #ffffff);
+            color: var(--v2-ink, #0f172a);
+            border: 1px solid var(--v2-border-strong, #e2e8f0);
+            border-radius: 20px;
+            max-width: 460px;
+            width: 100%;
+            padding: 1.75rem;
+            box-shadow: 0 24px 60px rgba(2, 6, 23, 0.45);
+            text-align: center;
+        }
+        .del-modal-icon {
+            width: 60px;
+            height: 60px;
+            border-radius: 50%;
+            background: #fee2e2;
+            color: #dc2626;
+            font-size: 1.75rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            margin-bottom: 0.9rem;
+            box-shadow: 0 0 0 8px rgba(220, 38, 38, 0.1);
+        }
+        .del-modal-target {
+            background: rgba(220, 38, 38, 0.08);
+            border: 1px solid rgba(220, 38, 38, 0.25);
+            border-radius: 12px;
+            padding: 10px 14px;
+            margin: 1rem 0;
+            font-weight: 700;
+            color: #b91c1c;
+            font-size: 0.95rem;
+        }
+        .dark-theme .del-modal-target {
+            color: #fca5a5;
+        }
+        .del-modal-actions {
+            display: flex;
+            gap: 10px;
+            margin-top: 1.4rem;
+        }
+        .del-modal-actions button {
+            flex: 1;
+            padding: 0.75rem 1rem;
+            border-radius: 11px;
+            font-weight: 700;
+            font-size: 0.88rem;
+            cursor: pointer;
+            transition: all 0.18s ease;
+        }
+        .del-btn-cancel {
+            background: var(--v2-surface-2, #f1f5f9);
+            color: var(--v2-ink-2, #334155);
+            border: 1.5px solid var(--v2-border-strong, #cbd5e1);
+        }
+        .del-btn-cancel:hover {
+            background: #e2e8f0;
+        }
+        .del-btn-confirm {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+            color: #ffffff;
+            border: none;
+            box-shadow: 0 6px 16px rgba(220, 38, 38, 0.38);
+        }
+        .del-btn-confirm:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 10px 22px rgba(220, 38, 38, 0.48);
+        }
 
         /* Tabla responsive con scroll inferior nativo */
         .table-responsive {
@@ -515,395 +707,511 @@ $empresas = $pdo->query("SELECT id, nombre FROM empresas ORDER BY nombre ASC LIM
     </style>
 </head>
 <body>
-    <div class="app-container">
-        <?php include 'includes/sidebar.php'; ?>
-        <main class="main-content">
-            <header class="page-header">
-                <div class="page-title">
-                    <?php if ($active_tab == 'listado'): ?>
-                        <h1>Gestión de Alumnos</h1>
-                        <p>Listado completo y matriculaciones en la intranet</p>
-                    <?php else: ?>
-                        <h1>Sincronización Moodle</h1>
-                        <p>Alta de alumno con provisionamiento automático</p>
-                    <?php endif; ?>
-                </div>
-            </header>
+    
+                    }
+                    .alta-hero {
+                        display: flex;
+                        align-items: center;
+                        justify-content: space-between;
+                        flex-wrap: wrap;
+                        gap: 12px;
+                        background: var(--v2-surface, #ffffff);
+                        border: 1px solid var(--v2-border, rgba(15,23,42,0.08));
+                        border-radius: 18px;
+                        padding: 1.25rem 1.5rem;
+                        margin-bottom: 1.25rem;
+                        box-shadow: var(--v2-shadow-sm, 0 2px 8px rgba(15,23,42,0.05));
+                    }
+                    .alta-hero-title {
+                        display: flex;
+                        align-items: center;
+                        gap: 14px;
+                    }
+                    .alta-hero-icon {
+                        width: 46px;
+                        height: 46px;
+                        border-radius: 13px;
+                        background: linear-gradient(135deg, #2563eb 0%, #0ea5e9 100%);
+                        color: #fff;
+                        display: flex;
+                        align-items: center;
+                        justify-content: center;
+                        font-size: 1.3rem;
+                        box-shadow: 0 8px 18px -4px rgba(37, 99, 235, 0.45);
+                        flex-shrink: 0;
+                    }
+                    .alta-hero h2 {
+                        margin: 0;
+                        font-size: 1.28rem;
+                        font-weight: 800;
+                        color: var(--v2-ink, #0f172a);
+                    }
+                    .alta-hero p {
+                        margin: 3px 0 0;
+                        font-size: 0.84rem;
+                        color: var(--v2-muted, #64748b);
+                    }
+                    .alta-card {
+                        background: var(--v2-surface, #ffffff);
+                        border: 1px solid var(--v2-border, rgba(15,23,42,0.08));
+                        border-radius: 18px;
+                        padding: 1.4rem 1.5rem 1.55rem;
+                        margin-bottom: 1.25rem;
+                        box-shadow: var(--v2-shadow-sm, 0 2px 8px rgba(15,23,42,0.05));
+                    }
+                    .alta-card.moodle-accent {
+                        border-color: rgba(37, 99, 235, 0.22);
+                        background: linear-gradient(180deg, rgba(37, 99, 235, 0.04) 0%, var(--v2-surface, #ffffff) 100%);
+                    }
+                    .alta-card-head {
+                        display: flex;
+                        align-items: center;
+                        gap: 10px;
+                        padding-bottom: 0.9rem;
+                        margin-bottom: 1.15rem;
+                        border-bottom: 1px solid var(--v2-border, rgba(15,23,42,0.08));
+                    }
+                    .alta-step-badge {
+                        display: inline-flex;
+                        align-items: center;
+                        justify-content: center;
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 9px;
+                        background: rgba(37, 99, 235, 0.12);
+                        color: #2563eb;
+                        font-size: 0.78rem;
+                        font-weight: 800;
+                    }
+                    .dark-theme .alta-step-badge {
+                        background: rgba(56, 189, 248, 0.16);
+                        color: #38bdf8;
+                    }
+                    .alta-card-head h3 {
+                        margin: 0;
+                        font-size: 0.98rem;
+                        font-weight: 700;
+                        color: var(--v2-ink, #0f172a);
+                        letter-spacing: -0.01em;
+                    }
+                    .alta-grid {
+                        display: grid;
+                        grid-template-columns: repeat(12, minmax(0, 1fr));
+                        gap: 1rem 1.1rem;
+                    }
+                    .ag-2  { grid-column: span 2; }
+                    .ag-3  { grid-column: span 3; }
+                    .ag-4  { grid-column: span 4; }
+                    .ag-5  { grid-column: span 5; }
+                    .ag-6  { grid-column: span 6; }
+                    .ag-12 { grid-column: span 12; }
+                    .alta-field {
+                        display: flex;
+                        flex-direction: column;
+                        gap: 6px;
+                        min-width: 0;
+                    }
+                    .alta-field label {
+                        font-size: 0.75rem !important;
+                        font-weight: 700 !important;
+                        text-transform: uppercase;
+                        letter-spacing: 0.04em;
+                        color: var(--v2-ink-2, #475569) !important;
+                        margin: 0 !important;
+                    }
+                    .alta-field label .req {
+                        color: #dc2626;
+                        margin-left: 2px;
+                    }
+                    .alta-field input[type="text"],
+                    .alta-field input[type="email"],
+                    .alta-field input[type="date"],
+                    .alta-field select,
+                    .alta-field textarea {
+                        width: 100% !important;
+                        min-height: 42px;
+                        box-sizing: border-box;
+                        padding: 0.55rem 0.85rem !important;
+                        border-radius: 11px !important;
+                        border: 1.5px solid var(--v2-border-strong, #cbd5e1) !important;
+                        background: var(--v2-surface-2, #f8fafc) !important;
+                        color: var(--v2-ink, #0f172a) !important;
+                        font-size: 0.9rem !important;
+                    }
+                    .alta-field input:focus,
+                    .alta-field select:focus,
+                    .alta-field textarea:focus {
+                        background: var(--v2-surface, #ffffff) !important;
+                        border-color: #2563eb !important;
+                        box-shadow: 0 0 0 3.5px rgba(37, 99, 235, 0.14) !important;
+                        outline: none !important;
+                    }
+                    .alta-field textarea {
+                        min-height: 92px;
+                        resize: vertical;
+                    }
+                    .alta-toggles {
+                        display: flex;
+                        flex-wrap: wrap;
+                        gap: 10px;
+                        margin-top: 2px;
+                    }
+                    .alta-toggle-pill {
+                        display: inline-flex;
+                        align-items: center;
+                        gap: 8px;
+                        padding: 9px 14px;
+                        border-radius: 11px;
+                        border: 1.5px solid var(--v2-border-strong, #cbd5e1);
+                        background: var(--v2-surface-2, #f8fafc);
+                        cursor: pointer;
+                        font-size: 0.8rem;
+                        font-weight: 700;
+                        color: var(--v2-ink-2, #334155);
+                        transition: all 0.18s ease;
+                        user-select: none;
+                    }
+                    .alta-toggle-pill:hover {
+                        border-color: #2563eb;
+                    }
+                    .alta-toggle-pill input[type="checkbox"] {
+                        width: 16px;
+                        height: 16px;
+                        accent-color: #2563eb;
+                        margin: 0;
+                        cursor: pointer;
+                    }
+                    .alta-toggle-pill.danger:has(input:checked) {
+                        border-color: #dc2626;
+                        background: rgba(220, 38, 38, 0.08);
+                        color: #b91c1c;
+                    }
+                    .alta-toggle-pill.primary:has(input:checked) {
+                        border-color: #2563eb;
+                        background: rgba(37, 99, 235, 0.1);
+                        color: #1d4ed8;
+                    }
+                    .alta-hint {
+                        margin: 0.9rem 0 0;
+                        font-size: 0.8rem;
+                        color: var(--v2-muted, #64748b);
+                    }
+                    .alta-footer {
+                        display: flex;
+                        align-items: center;
+                        justify-content: space-between;
+                        flex-wrap: wrap;
+                        gap: 14px;
+                        background: var(--v2-surface, #ffffff);
+                        border: 1px solid var(--v2-border, rgba(15,23,42,0.08));
+                        border-radius: 18px;
+                        padding: 1.1rem 1.5rem;
+                        box-shadow: var(--v2-shadow-sm, 0 2px 8px rgba(15,23,42,0.05));
+                    }
+                    .alta-submit-btn {
+                        background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%) !important;
+                        color: #ffffff !important;
+                        border: none !important;
+                        padding: 0.85rem 2rem !important;
+                        border-radius: 12px !important;
+                        font-size: 0.92rem !important;
+                        font-weight: 700 !important;
+                        cursor: pointer;
+                        display: inline-flex;
+                        align-items: center;
+                        gap: 8px;
+                        box-shadow: 0 8px 20px -4px rgba(37, 99, 235, 0.45);
+                        transition: transform 0.2s ease, box-shadow 0.2s ease;
+                    }
+                    .alta-submit-btn:hover {
+                        transform: translateY(-2px);
+                        box-shadow: 0 12px 26px -4px rgba(37, 99, 235, 0.55);
+                    }
+                    @media (max-width: 960px) {
+                        .ag-2, .ag-3, .ag-4, .ag-5, .ag-6 { grid-column: span 6; }
+                    }
+                    @media (max-width: 600px) {
+                        .alta-card { padding: 1.1rem; }
+                        .ag-2, .ag-3, .ag-4, .ag-5, .ag-6, .ag-12 { grid-column: span 12; }
+                        .alta-submit-btn { width: 100%; justify-content: center; }
+                    }
+                </style>
 
-            <?php if ($error): ?>
-                <div class="alert alert-error"><?= $error ?></div>
-            <?php endif; ?>
-
-            <?php if (isset($_GET['deleted'])): ?>
-                <div class="alert alert-success" style="background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 12px 20px; border-radius: 8px; margin-bottom: 20px; font-weight: 500; display: flex; align-items: center; gap: 8px;">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink: 0;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-                    <span>Alumno eliminado correctamente y enviado a la Papelera.</span>
-                </div>
-            <?php endif; ?>
-
-            <!-- Cabecera de Pestañas -->
-            <nav class="tabs-header">
-                <button class="tab-btn <?= $active_tab == 'listado' ? 'active' : '' ?>" onclick="location.href='?tab=listado'">
-                    <svg viewBox="0 0 24 24" width="16" height="16" style="vertical-align: middle; margin-right: 6px; fill: currentColor;"><path d="M4 14h6v-6H4v6zm0 7h6v-6H4v6zm7 0h6v-6h-6v6zm0-14v6h6V7h-6z"/></svg>
-                    Listado de Alumnos
-                </button>
-                <?php if (has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS])): ?>
-                <button class="tab-btn <?= $active_tab == 'nuevo' ? 'active' : '' ?>" onclick="location.href='?tab=nuevo'">
-                    <svg viewBox="0 0 24 24" width="16" height="16" style="vertical-align: middle; margin-right: 6px; fill: currentColor;"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
-                    Registrar Nuevo Alumno
-                </button>
-                <?php endif; ?>
-            </nav>
-
-            <?php if ($active_tab == 'listado'): ?>
-                <div class="tab-panel">
-                    <!-- Tarjetas de Estadísticas -->
-                    <div class="stats-grid">
-                        <div class="stat-card">
-                            <div class="stat-icon primary">
-                                <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
-                            </div>
-                            <div class="stat-info">
-                                <div class="stat-value"><?= number_format($totalAlumnos) ?></div>
-                                <div class="stat-label">Total Alumnos Registrados</div>
-                            </div>
-                        </div>
-                        <div class="stat-card">
-                            <div class="stat-icon success">
-                                <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>
-                            </div>
-                            <div class="stat-info">
-                                <div class="stat-value"><?= number_format($totalMoodle) ?></div>
-                                <div class="stat-label">Sincronizados con Moodle</div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Buscador Rápido -->
-                    <form method="GET" class="search-container">
-                        <input type="hidden" name="tab" value="listado">
-                        <div class="search-box">
-                            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                            <input type="text" name="search" class="search-input" placeholder="Buscar por Nombre, DNI, Email..." value="<?= htmlspecialchars($search) ?>">
-                        </div>
-                        <div style="display: flex; gap: 0.5rem;">
-                            <button type="submit" class="search-btn">Buscar</button>
-                            <?php if ($search !== ''): ?>
-                                <a href="?tab=listado" class="btn-action" style="padding: 0.6rem 1.2rem; background: #f1f5f9; color: #475569; border-color: #cbd5e1; display: inline-flex; align-items: center; justify-content: center; height: auto;">Limpiar</a>
-                            <?php endif; ?>
-                        </div>
-                    </form>
-
-                    <!-- Tabla de Alumnos -->
-                    <div class="table-scroll-wrapper">
-                        <div class="table-responsive" id="tableResponsive">
-                        <table class="table-custom">
-                            <thead>
-                                <tr>
-                                    <th>Nombre Completo</th>
-                                    <th>NIF / NIE</th>
-                                    <th>Email Principal</th>
-                                    <th>Teléfono</th>
-                                    <th>Moodle Sync</th>
-                                    <th>Fecha Alta</th>
-                                    <th style="text-align: center; width: 120px;">Acciones</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <?php if (empty($alumnosList)): ?>
-                                    <tr>
-                                        <td colspan="7" style="text-align: center; padding: 3rem; color: var(--text-muted);">
-                                            No se encontraron alumnos registrados en el sistema.
-                                        </td>
-                                    </tr>
-                                <?php else: ?>
-                                    <?php foreach ($alumnosList as $alumno): 
-                                        $fullName = trim($alumno['nombre'] . ' ' . $alumno['primer_apellido'] . ' ' . $alumno['segundo_apellido']);
-                                        $phone = $alumno['telefono'] ?: ($alumno['telefono_empresa'] ?: '---');
-                                        $dateAlta = $alumno['creado_en'] ? date('d/m/Y H:i', strtotime($alumno['creado_en'])) : '---';
-                                        $isSynced = !empty($alumno['moodle_user_id']);
-                                    ?>
-                                        <tr>
-                                            <td style="font-weight: 600; color: var(--text-color);">
-                                                <a href="ficha_alumno.php?id=<?= $alumno['id'] ?>" style="color: var(--primary-color); text-decoration: none;">
-                                                    <?= htmlspecialchars($fullName) ?>
-                                                </a>
-                                            </td>
-                                            <td style="font-family: monospace; font-size: 0.9rem;"><?= htmlspecialchars($alumno['dni']) ?></td>
-                                            <td><?= htmlspecialchars($alumno['email']) ?></td>
-                                            <td><?= htmlspecialchars($phone) ?></td>
-                                            <td>
-                                                <?php if ($isSynced): ?>
-                                                    <span class="badge-sync active" title="ID de Moodle: <?= $alumno['moodle_user_id'] ?>">
-                                                        <span style="width: 6px; height: 6px; background: #10b981; border-radius: 50%;"></span>
-                                                        Sincronizado
-                                                    </span>
-                                                <?php else: ?>
-                                                    <span class="badge-sync inactive">
-                                                        <span style="width: 6px; height: 6px; background: #64748b; border-radius: 50%;"></span>
-                                                        Local
-                                                    </span>
-                                                <?php endif; ?>
-                                            </td>
-                                            <td><?= htmlspecialchars($dateAlta) ?></td>
-                                            <td style="text-align: center; white-space: nowrap;">
-                                                <div style="display: flex; gap: 8px; justify-content: center; align-items: center;">
-                                                    <a href="ficha_alumno.php?id=<?= $alumno['id'] ?>" class="btn-action" title="Ver ficha del alumno">
-                                                        <svg viewBox="0 0 24 24" width="14" height="14" style="fill: currentColor; vertical-align: middle; margin-right: 2px;"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
-                                                        Ficha
-                                                    </a>
-                                                    <form method="POST" action="ficha_alumno.php?id=<?= $alumno['id'] ?>" style="display: inline; margin: 0;" onsubmit="return confirm('¿Estás seguro de que deseas eliminar permanentemente a este alumno? Se archivará en la Papelera con todos sus documentos e inscripciones asociadas.');">
-                                                        <input type="hidden" name="action" value="delete_alumno">
-                                                        <button type="submit" style="background: #fee2e2; border: 1px solid #fecaca; color: #dc2626; border-radius: 6px; padding: 6px; cursor: pointer; display: inline-flex; align-items: center; transition: all 0.2s;" onmouseover="this.style.background='#fca5a5'" onmouseout="this.style.background='#fee2e2'" title="Eliminar Alumno">
-                                                            <svg style="width: 14px; height: 14px; fill: currentColor;" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
-                                                        </button>
-                                                    </form>
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    <?php endforeach; ?>
-                                <?php endif; ?>
-                            </tbody>
-                        </table>
-                    </div><!-- /#tableResponsive -->
-                    </div><!-- /.table-scroll-wrapper -->
-                </div>
-            <?php else: ?>
-                <div class="tab-panel">
-                    <form method="POST" class="ficha-container" style="border: none; padding: 0; box-shadow: none; margin: 0;">
+                <div class="alta-wrapper">
+                    <form method="POST">
                         <input type="hidden" name="action" value="create">
-                        <div class="ficha-title">Ficha de Inscripción / Alta de Alumno</div>
+                        <input type="hidden" name="domicilio_full" id="domicilio_full">
 
-                <!-- SECCIÓN 1: DATOS PERSONALES -->
-                <div class="form-section">
-                    <div class="section-header">Datos Personales y de Control</div>
-                    <div class="field-row">
-                        <div class="field-group">
-                            <label class="label-red">NOMBRE *</label>
-                            <input type="text" name="nombre" class="w-150" required>
+                        <div class="alta-hero">
+                            <div class="alta-hero-title">
+                                <div class="alta-hero-icon">👤</div>
+                                <div>
+                                    <h2>Ficha de Inscripción / Alta de Alumno</h2>
+                                    <p>Completa los datos del alumno. Los campos con <strong style="color:#dc2626;">*</strong> son obligatorios; NIF/NIE y correo son opcionales.</p>
+                                </div>
+                            </div>
                         </div>
-                        <div class="field-group">
-                            <label class="label-red">1º APELLIDO *</label>
-                            <input type="text" name="primer_apellido" class="w-150" required>
-                        </div>
-                        <div class="field-group">
-                            <label>2º APELLIDO</label>
-                            <input type="text" name="segundo_apellido" class="w-150">
-                        </div>
-                        <div class="field-group">
-                            <label class="label-red">NIF/NIE *</label>
-                            <input type="text" name="dni" class="w-100" required>
-                        </div>
-                    </div>
 
-                    <div class="field-row">
-                        <div class="field-group">
-                            <label>COMERCIAL</label>
-                            <select name="comercial_id" class="w-150">
-                                <option value="">---</option>
-                                <?php foreach ($comerciales as $c): ?>
-                                    <option value="<?= $c['id'] ?>"><?= $c['nombre'] . ' ' . $c['apellidos'] ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
-                        <div class="checkbox-group" style="margin-left: 20px;">
-                            <input type="checkbox" name="bloqueado" id="bloqueado">
-                            <label for="bloqueado">BLOQUEADO</label>
-                        </div>
-                        <div class="checkbox-group">
-                            <input type="checkbox" name="restringido" id="restringido">
-                            <label for="restringido">RESTRINGIDO</label>
-                        </div>
-                        <div class="checkbox-group">
-                            <input type="checkbox" name="baja" id="baja">
-                            <label for="baja">BAJA</label>
-                        </div>
-                    </div>
+                        <!-- SECCIÓN 1: DATOS PERSONALES -->
+                        <div class="alta-card">
+                            <div class="alta-card-head">
+                                <span class="alta-step-badge">01</span>
+                                <h3>Datos Personales y de Control</h3>
+                            </div>
+                            <div class="alta-grid">
+                                <div class="alta-field ag-4">
+                                    <label>Nombre <span class="req">*</span></label>
+                                    <input type="text" name="nombre" placeholder="Ej: María" required>
+                                </div>
+                                <div class="alta-field ag-4">
+                                    <label>1º Apellido <span class="req">*</span></label>
+                                    <input type="text" name="primer_apellido" placeholder="Ej: García" required>
+                                </div>
+                                <div class="alta-field ag-4">
+                                    <label>2º Apellido</label>
+                                    <input type="text" name="segundo_apellido" placeholder="Ej: López">
+                                </div>
 
-                    <div class="field-row">
-                        <div class="field-group">
-                            <label>ALIAS</label>
-                            <input type="text" name="alias" class="w-150">
-                        </div>
-                        <div class="field-group">
-                            <label>F. NACIMIENTO</label>
-                            <input type="date" name="fecha_nacimiento" style="padding: 1px 6px;">
-                        </div>
-                        <div class="field-group">
-                            <label>Nº S. SOCIAL</label>
-                            <input type="text" name="seguridad_social" class="w-100">
-                        </div>
-                        <div class="field-group">
-                            <label>PROFESIÓN</label>
-                            <input type="text" name="profesion" class="w-150">
-                        </div>
-                        <div class="field-group">
-                            <label>SEXO</label>
-                            <select name="sexo">
-                                <option>Hombre</option>
-                                <option>Mujer</option>
-                            </select>
-                        </div>
-                        <div class="field-group">
-                            <label>ESTUDIOS</label>
-                            <select name="estudios">
-                                <option value="">---</option>
-                                <option>Sin estudios</option>
-                                <option>Primaria</option>
-                                <option>ESO/EGB</option>
-                                <option>Bachillerato</option>
-                                <option>FP Grado Medio</option>
-                                <option>FP Grado Superior</option>
-                                <option>Universidad</option>
-                                <option>Carnet Profesional</option>
-                            </select>
-                        </div>
-                    </div>
-                </div>
+                                <div class="alta-field ag-3">
+                                    <label>NIF / NIE</label>
+                                    <input type="text" name="dni" placeholder="Ej: 12345678A">
+                                </div>
+                                <div class="alta-field ag-3">
+                                    <label>Fecha de Nacimiento</label>
+                                    <input type="date" name="fecha_nacimiento">
+                                </div>
+                                <div class="alta-field ag-3">
+                                    <label>Sexo</label>
+                                    <select name="sexo">
+                                        <option>Hombre</option>
+                                        <option>Mujer</option>
+                                    </select>
+                                </div>
+                                <div class="alta-field ag-3">
+                                    <label>Nº Seguridad Social</label>
+                                    <input type="text" name="seguridad_social" placeholder="Nº afiliación">
+                                </div>
 
-                <!-- SECCIÓN 2: DIRECCIÓN -->
-                <div class="form-section">
-                    <div class="section-header">Domicilio y Contacto</div>
-                    <div class="field-row">
-                        <div class="field-group">
-                            <label>TIPO VÍA</label>
-                            <select name="tipo_via" class="w-100">
-                                <option>Calle</option>
-                                <option>Avenida</option>
-                                <option>Plaza</option>
-                                <option>Carretera</option>
-                                <option>Paseo</option>
-                            </select>
-                        </div>
-                        <div class="field-group">
-                            <label>NOMBRE VÍA</label>
-                            <input type="text" name="nombre_via" class="w-250">
-                        </div>
-                        <div class="field-group">
-                            <label>TIPO Nº</label>
-                            <select name="tipo_num">
-                                <option>Número</option>
-                                <option>Kilómetro</option>
-                                <option>Sin Número</option>
-                            </select>
-                        </div>
-                        <div class="field-group">
-                            <label>Nº</label>
-                            <input type="text" name="num_domicilio" class="w-60">
-                        </div>
-                        <div class="field-group">
-                            <label>CALIFICADOR</label>
-                            <select name="calificador">
-                                <option value=""></option>
-                                <option>Bis</option>
-                                <option>Duplicado</option>
-                                <option>Moderno</option>
-                            </select>
-                        </div>
-                    </div>
+                                <div class="alta-field ag-3">
+                                    <label>Alias</label>
+                                    <input type="text" name="alias" placeholder="Opcional">
+                                </div>
+                                <div class="alta-field ag-3">
+                                    <label>Profesión</label>
+                                    <input type="text" name="profesion" placeholder="Ej: Administrativo">
+                                </div>
+                                <div class="alta-field ag-3">
+                                    <label>Nivel de Estudios</label>
+                                    <select name="estudios">
+                                        <option value="">Seleccione...</option>
+                                        <option>Sin estudios</option>
+                                        <option>Primaria</option>
+                                        <option>ESO/EGB</option>
+                                        <option>Bachillerato</option>
+                                        <option>FP Grado Medio</option>
+                                        <option>FP Grado Superior</option>
+                                        <option>Universidad</option>
+                                        <option>Carnet Profesional</option>
+                                    </select>
+                                </div>
+                                <div class="alta-field ag-3">
+                                    <label>Comercial Asignado</label>
+                                    <select name="comercial_id">
+                                        <option value="">Sin asignar</option>
+                                        <?php foreach ($comerciales as $c): ?>
+                                            <option value="<?= $c['id'] ?>"><?= htmlspecialchars($c['nombre'] . ' ' . $c['apellidos']) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
 
-                    <div class="field-row">
-                        <div class="field-group"><label>BLOQUE</label><input type="text" name="bloque" class="w-60"></div>
-                        <div class="field-group"><label>PORTAL</label><input type="text" name="portal" class="w-60"></div>
-                        <div class="field-group"><label>ESCALERA</label><input type="text" name="escalera" class="w-60"></div>
-                        <div class="field-group"><label>PLANTA</label><input type="text" name="planta" class="w-60"></div>
-                        <div class="field-group"><label>PUERTA</label><input type="text" name="puerta" class="w-60"></div>
-                        <div class="field-group"><label>COMPLEMENTO</label><input type="text" name="complemento" class="w-100"></div>
-                    </div>
-                    
-                    <!-- Campo oculto para domicilio_full si es necesario -->
-                    <input type="hidden" name="domicilio_full" id="domicilio_full">
+                                <div class="alta-field ag-12">
+                                    <label>Estado y Control</label>
+                                    <div class="alta-toggles">
+                                        <label class="alta-toggle-pill danger" for="bloqueado">
+                                            <input type="checkbox" name="bloqueado" id="bloqueado">
+                                            <span>Bloqueado</span>
+                                        </label>
+                                        <label class="alta-toggle-pill danger" for="restringido">
+                                            <input type="checkbox" name="restringido" id="restringido">
+                                            <span>Restringido</span>
+                                        </label>
+                                        <label class="alta-toggle-pill danger" for="baja">
+                                            <input type="checkbox" name="baja" id="baja">
+                                            <span>Baja</span>
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
 
-                    <div class="field-row" style="margin-top: 10px;">
-                        <div class="field-group"><label>CP</label><input type="text" name="cp" class="w-60"></div>
-                        <div class="field-group"><label>LOCALIDAD</label><input type="text" name="localidad" class="w-150"></div>
-                        <div class="field-group">
-                            <label>PROVINCIA</label>
-                            <select name="provincia" class="w-150">
-                                <option value="">---</option>
-                                <?php foreach ($provincias as $p): ?>
-                                    <option value="<?= $p ?>"><?= $p ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
-                    </div>
+                        <!-- SECCIÓN 2: DOMICILIO Y CONTACTO -->
+                        <div class="alta-card">
+                            <div class="alta-card-head">
+                                <span class="alta-step-badge">02</span>
+                                <h3>Domicilio y Contacto</h3>
+                            </div>
+                            <div class="alta-grid">
+                                <div class="alta-field ag-2">
+                                    <label>Tipo Vía</label>
+                                    <select name="tipo_via">
+                                        <option>Calle</option>
+                                        <option>Avenida</option>
+                                        <option>Plaza</option>
+                                        <option>Carretera</option>
+                                        <option>Paseo</option>
+                                    </select>
+                                </div>
+                                <div class="alta-field ag-4">
+                                    <label>Nombre de la Vía</label>
+                                    <input type="text" name="nombre_via" placeholder="Ej: Gran Vía">
+                                </div>
+                                <div class="alta-field ag-2">
+                                    <label>Tipo Nº</label>
+                                    <select name="tipo_num">
+                                        <option>Número</option>
+                                        <option>Kilómetro</option>
+                                        <option>Sin Número</option>
+                                    </select>
+                                </div>
+                                <div class="alta-field ag-2">
+                                    <label>Nº</label>
+                                    <input type="text" name="num_domicilio" placeholder="Ej: 14">
+                                </div>
+                                <div class="alta-field ag-2">
+                                    <label>Calificador</label>
+                                    <select name="calificador">
+                                        <option value="">Ninguno</option>
+                                        <option>Bis</option>
+                                        <option>Duplicado</option>
+                                        <option>Moderno</option>
+                                    </select>
+                                </div>
 
-                    <div class="field-row" style="margin-top: 15px;">
-                        <div class="field-group">
-                            <label>TELÉFONO</label>
-                            <input type="text" name="telefono" class="w-100">
-                        </div>
-                        <div class="field-group">
-                            <label>MÓVIL / EMPRESA</label>
-                            <input type="text" name="telefono_empresa" class="w-100">
-                        </div>
-                        <div class="field-group">
-                            <label class="label-red">EMAIL PRINCIPAL *</label>
-                            <input type="email" name="email" class="w-200" required>
-                        </div>
-                        <div class="field-group">
-                            <label>EMAIL SECUNDARIO</label>
-                            <input type="email" name="email_2" class="w-200">
-                        </div>
-                    </div>
-                </div>
+                                <div class="alta-field ag-2">
+                                    <label>Bloque</label>
+                                    <input type="text" name="bloque">
+                                </div>
+                                <div class="alta-field ag-2">
+                                    <label>Portal</label>
+                                    <input type="text" name="portal">
+                                </div>
+                                <div class="alta-field ag-2">
+                                    <label>Escalera</label>
+                                    <input type="text" name="escalera">
+                                </div>
+                                <div class="alta-field ag-2">
+                                    <label>Planta</label>
+                                    <input type="text" name="planta">
+                                </div>
+                                <div class="alta-field ag-2">
+                                    <label>Puerta</label>
+                                    <input type="text" name="puerta">
+                                </div>
+                                <div class="alta-field ag-2">
+                                    <label>Complemento</label>
+                                    <input type="text" name="complemento">
+                                </div>
 
-                <!-- SECCIÓN 3: PLATAFORMA MOODLE -->
-                <div class="form-section" style="background: #fdf2f2;">
-                    <div class="section-header">Configuración Moodle (Provisionamiento)</div>
-                    <div class="field-row">
-                        <div class="field-group">
-                            <label>USUARIO PLAT.</label>
-                            <input type="text" name="plat_usuario" class="w-150" placeholder="Auto si vacío">
-                        </div>
-                        <div class="field-group">
-                            <label>CLAVE PLAT.</label>
-                            <input type="text" name="plat_clave" class="w-150" placeholder="Auto si vacío">
-                        </div>
-                        <div class="checkbox-group" style="margin-left: 20px;">
-                            <input type="checkbox" name="enviar_emails" id="enviar_emails" checked>
-                            <label for="enviar_emails">NOTIFICAR POR EMAIL</label>
-                        </div>
-                    </div>
-                    <p style="font-size: 0.7rem; color: #666; margin-top: 5px;">* Si no indicas usuario/clave, se generarán según el DNI y se sincronizarán con Moodle automáticamente.</p>
-                </div>
+                                <div class="alta-field ag-2">
+                                    <label>Código Postal</label>
+                                    <input type="text" name="cp" placeholder="Ej: 18001">
+                                </div>
+                                <div class="alta-field ag-5">
+                                    <label>Localidad</label>
+                                    <input type="text" name="localidad" placeholder="Ej: Granada">
+                                </div>
+                                <div class="alta-field ag-5">
+                                    <label>Provincia</label>
+                                    <select name="provincia">
+                                        <option value="">Seleccione provincia...</option>
+                                        <?php foreach ($provincias as $p): ?>
+                                            <option value="<?= htmlspecialchars($p) ?>"><?= htmlspecialchars($p) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
 
-                <!-- SECCIÓN 4: INFORMACIÓN LABORAL Y OTROS -->
-                <div class="form-section">
-                    <div class="section-header">Información Adicional</div>
-                    <div class="field-row">
-                         <div class="field-group">
-                            <label>ÚLTIMA EMPRESA</label>
-                            <select name="ultima_empresa_id" class="w-200">
-                                <option value="">---</option>
-                                <?php foreach ($empresas as $e): ?>
-                                    <option value="<?= $e['id'] ?>"><?= $e['nombre'] ?></option>
-                                <?php endforeach; ?>
-                            </select>
+                                <div class="alta-field ag-3">
+                                    <label>Teléfono</label>
+                                    <input type="text" name="telefono" placeholder="Ej: 600123456">
+                                </div>
+                                <div class="alta-field ag-3">
+                                    <label>Móvil / Empresa</label>
+                                    <input type="text" name="telefono_empresa" placeholder="Opcional">
+                                </div>
+                                <div class="alta-field ag-3">
+                                    <label>Email Principal</label>
+                                    <input type="email" name="email" placeholder="alumno@correo.com">
+                                </div>
+                                <div class="alta-field ag-3">
+                                    <label>Email Secundario</label>
+                                    <input type="email" name="email_2" placeholder="Opcional">
+                                </div>
+                            </div>
                         </div>
-                        <div class="field-group">
-                            <label>CENTRO TRABAJO</label>
-                            <input type="text" name="centro_trabajo" class="w-200">
-                        </div>
-                    </div>
 
-                    <div class="field-row">
-                        <div class="field-group">
-                            <label>OBSERVACIONES</label>
-                            <textarea name="observaciones" rows="3" style="width: 500px; border: 1px solid var(--border-gray); border-radius: 2px;"></textarea>
+                        <!-- SECCIÓN 3: PLATAFORMA MOODLE -->
+                        <div class="alta-card moodle-accent">
+                            <div class="alta-card-head">
+                                <span class="alta-step-badge">03</span>
+                                <h3>Configuración Aula Virtual (Moodle)</h3>
+                            </div>
+                            <div class="alta-grid" style="align-items: end;">
+                                <div class="alta-field ag-4">
+                                    <label>Usuario Plataforma</label>
+                                    <input type="text" name="plat_usuario" placeholder="Automático si se deja vacío">
+                                </div>
+                                <div class="alta-field ag-4">
+                                    <label>Contraseña Plataforma</label>
+                                    <input type="text" name="plat_clave" placeholder="Automática segura si se deja vacía">
+                                </div>
+                                <div class="alta-field ag-4">
+                                    <label>Notificación</label>
+                                    <label class="alta-toggle-pill primary" for="enviar_emails" style="width:100%; justify-content:center; min-height:42px; box-sizing:border-box;">
+                                        <input type="checkbox" name="enviar_emails" id="enviar_emails" checked>
+                                        <span>Notificar claves por email</span>
+                                    </label>
+                                </div>
+                            </div>
+                            <p class="alta-hint">💡 Si no indicas usuario o contraseña, se generarán automáticamente según el DNI cumpliendo la política de seguridad de Moodle (mín. 8 caracteres, mayúscula, minúscula, número y símbolo).</p>
                         </div>
-                    </div>
-                </div>
 
-                <!-- BOTÓN SUBMIT -->
-                <div style="text-align: right; padding: 20px 0;">
-                    <button type="submit" class="btn-submit" style="background: var(--title-red); color: white; border: none; padding: 10px 40px;">
-                        REGISTRAR ALUMNO Y SINCRONIZAR MOODLE
-                    </button>
-                    <div style="margin-top: 10px; font-size: 0.7rem; color: #666;">
-                        Se creará el registro en la base de datos local y se enviará la petición a la API de Moodle.
-                    </div>
-                </div>
+                        <!-- SECCIÓN 4: INFORMACIÓN LABORAL Y OBSERVACIONES -->
+                        <div class="alta-card">
+                            <div class="alta-card-head">
+                                <span class="alta-step-badge">04</span>
+                                <h3>Información Laboral y Adicional</h3>
+                            </div>
+                            <div class="alta-grid">
+                                <div class="alta-field ag-6">
+                                    <label>Última Empresa</label>
+                                    <select name="ultima_empresa_id">
+                                        <option value="">Seleccione empresa...</option>
+                                        <?php foreach ($empresas as $e): ?>
+                                            <option value="<?= $e['id'] ?>"><?= htmlspecialchars($e['nombre']) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <div class="alta-field ag-6">
+                                    <label>Centro de Trabajo</label>
+                                    <input type="text" name="centro_trabajo" placeholder="Nombre o sede del centro">
+                                </div>
+                                <div class="alta-field ag-12">
+                                    <label>Observaciones</label>
+                                    <textarea name="observaciones" rows="3" placeholder="Anotaciones internas sobre el alumno..."></textarea>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- BOTÓN SUBMIT -->
+                        <div class="alta-footer">
+                            <div style="font-size: 0.82rem; color: var(--v2-muted, #64748b);">
+                                Se guardará el alumno en la intranet y se aprovisionará automáticamente en Moodle.
+                            </div>
+                            <button type="submit" class="alta-submit-btn">
+                                <span>✓</span>
+                                <span>Registrar Alumno y Sincronizar Moodle</span>
+                            </button>
+                        </div>
                     </form>
                 </div>
             <?php endif; ?>

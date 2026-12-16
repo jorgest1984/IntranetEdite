@@ -2,14 +2,22 @@
 // informes.php
 require_once 'includes/auth.php';
 
-// Solo administradores y tutores pueden ver informes generales
-if (!has_permission([ROLE_ADMIN, ROLE_TUTOR])) {
+// Solo administradores, coordinadores, administrativos y tutores pueden ver informes generales
+if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_ADMINISTRATIVO, ROLE_TUTOR])) {
     header("Location: home.php");
     exit();
 }
 
 // Define los módulos de la página de Informes basados en la captura
 $informes = [
+    ['title' => 'Envíos de diplomas y certificados', 
+     'icon' => '<svg viewBox="0 0 24 24"><path d="M12 3L1 9l4 2.18v6L12 21l7-3.82v-6l2-1.09V17h2V9L12 3zm6.82 6L12 12.72 5.18 9 12 5.28 18.82 9zM17 15.99l-5 2.73-5-2.73v-3.72L12 15l5-2.73v3.72z"/></svg>', 
+     'url' => 'informe_diplomas.php', 'color' => 'blue'],
+
+    ['title' => 'Informe de tutorías FUNDAE (ADGD073PO)', 
+     'icon' => '<svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>', 
+     'url' => 'volcar_tutorias_adgd073po.php', 'color' => 'blue'],
+
     ['title' => 'Listado de DS15 ampliado del plan',  
      'icon' => '<svg viewBox="0 0 24 24"><path d="M7.75 3c-1.52 0-2.75 1.23-2.75 2.75s1.23 2.75 2.75 2.75 2.75-1.23 2.75-2.75S9.27 3 7.75 3zm0 4c-.69 0-1.25-.56-1.25-1.25s.56-1.25 1.25-1.25 1.25.56 1.25 1.25-.56 1.25-1.25 1.25zm8.5 8.5c-1.52 0-2.75 1.23-2.75 2.75s1.23 2.75 2.75 2.75 2.75-1.23 2.75-2.75-1.23-2.75-2.75-2.75zm0 4c-.69 0-1.25-.56-1.25-1.25s.56-1.25 1.25-1.25 1.25.56 1.25 1.25-.56 1.25-1.25 1.25zM4 18.94L18.94 4 20 5.06 5.06 20 4 18.94z"/></svg>', 
      'url' => 'informe_ds15_ampliado.php', 'color' => 'blue'],
@@ -44,13 +52,13 @@ $informes = [
     <style>
         .tiles-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
             grid-auto-rows: 1fr;
-            gap: 1.5rem;
+            gap: 1rem;
         }
 
         .tile-blue {
-            background-color: #0284c7; /* Azul a juego con la Intranet */
+            background-color: #0284c7;
             color: #fff;
             box-shadow: 0 4px 6px -1px rgba(2, 132, 199, 0.2);
         }
@@ -60,22 +68,35 @@ $informes = [
             box-shadow: 0 10px 15px -3px rgba(2, 132, 199, 0.3);
         }
 
-        /* Ajustes específicos para igualar visualmente los informes de la captura */
+        /* Tarjetas compactas y proporcionadas */
         .tile {
-            padding: 2.5rem 1.5rem;
-            height: 180px;
+            padding: 1.15rem 1rem !important;
+            height: auto !important;
+            min-height: 116px !important;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+        }
+        .tile .tile-icon {
+            width: 42px !important;
+            height: 42px !important;
+            border-radius: 12px !important;
+            margin: 0 auto 0.5rem !important;
         }
         .tile-icon svg {
-            width: 42px;
-            height: 42px;
+            width: 24px !important;
+            height: 24px !important;
             fill: #ffffff;
-            opacity: 0.9;
+            opacity: 0.95;
         }
         .tile-title {
-            font-size: 1.05rem;
-            font-weight: 500;
+            font-size: 0.9rem !important;
+            font-weight: 700 !important;
             color: #ffffff;
-            margin-top: 1rem;
+            margin-top: 0.25rem !important;
+            line-height: 1.3;
         }
     </style>
 </head>

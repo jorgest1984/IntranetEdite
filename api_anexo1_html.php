@@ -19,10 +19,11 @@ $query = "
     SELECT 
         a.id, a.nombre, a.primer_apellido, a.segundo_apellido, a.dni, a.telefono, a.email,
         a.fecha_nacimiento, a.sexo, a.seguridad_social, a.domicilio, a.cp, a.localidad, a.provincia, a.estudios,
+        a.otra_titulacion, a.otra_titulacion_especificar,
         a.tipo_via, a.nombre_via, a.num_domicilio, a.planta, a.puerta,
         a.discapacidad, a.grupo_cotizacion, a.categoria_profesional, a.area_funcional,
         a.ocupacion_cno, a.situacion_laboral, a.situacion_laboral_codigo,
-        emp.nombre as empresa_nombre, emp.domicilio as empresa_domicilio, emp.cp as empresa_cp, 
+        emp.nombre as empresa_nombre, emp.domicilio as empresa_domicilio, emp.localidad as empresa_localidad, emp.cp as empresa_cp, 
         emp.tamano_empresa as empresa_tamano, emp.sector_actividad as empresa_sector, 
         emp.convenio_aplicacion as empresa_convenio, emp.cif as empresa_cif,
         g.numero_grupo, g.fecha_inicio, g.fecha_fin,
@@ -309,19 +310,38 @@ if (empty($alumnos)) {
 
     // Mapeo de Estudios (exacto al nuevo formato)
     $estudios = trim($alumno['estudios'] ?? '');
-    $e_0 = $e_1 = $e_22 = $e_23 = $e_24 = $e_32 = $e_33 = $e_34 = $e_38 = $e_41 = $e_51 = $e_61 = $e_62 = $e_71 = $e_72 = $e_73 = $e_74 = $e_81 = '&nbsp;';
+    $e_0 = $e_1 = $e_22 = $e_23 = $e_24 = $e_25 = $e_32 = $e_33 = $e_34 = $e_38 = $e_41 = $e_51 = $e_61 = $e_62 = $e_71 = $e_72 = $e_73 = $e_74 = $e_81 = '&nbsp;';
     if (strpos($estudios, '0 -') === 0) $e_0 = 'X';
     elseif (strpos($estudios, '1 -') === 0) $e_1 = 'X';
     elseif (strpos($estudios, '22 -') === 0) $e_22 = 'X';
     elseif (strpos($estudios, '23 -') === 0) $e_23 = 'X';
     elseif (strpos($estudios, '24 -') === 0) $e_24 = 'X';
-    elseif (strpos($estudios, '25 -') === 0) $e_25 = 'X'; // Wait, there's no e_25 in the old code, I should add it
+    elseif (strpos($estudios, '25 -') === 0) $e_41 = 'X';
     elseif (strpos($estudios, '32 -') === 0) $e_32 = 'X';
     elseif (strpos($estudios, '33 -') === 0) $e_33 = 'X';
+    elseif (strpos($estudios, '34 -') === 0) $e_34 = 'X';
+    elseif (strpos($estudios, '38 -') === 0) $e_38 = 'X';
+    elseif (strpos($estudios, '41 -') === 0) $e_41 = 'X';
     elseif (strpos($estudios, '51 -') === 0) $e_51 = 'X';
     elseif (strpos($estudios, '61 -') === 0) $e_61 = 'X';
+    elseif (strpos($estudios, '62 -') === 0) $e_62 = 'X';
     elseif (strpos($estudios, '71 -') === 0) $e_71 = 'X';
+    elseif (strpos($estudios, '72 -') === 0) $e_72 = 'X';
+    elseif (strpos($estudios, '73 -') === 0) $e_73 = 'X';
+    elseif (strpos($estudios, '74 -') === 0) $e_74 = 'X';
     elseif (strpos($estudios, '81 -') === 0) $e_81 = 'X';
+
+    // Otra Titulación
+    $otra_tit = trim($alumno['otra_titulacion'] ?? '');
+    $otra_tit_esp = trim($alumno['otra_titulacion_especificar'] ?? '');
+    $ot_pr = (strpos($otra_tit, 'PR') === 0) ? 'X' : '&nbsp;';
+    $ot_a1 = (strpos($otra_tit, 'A1') === 0) ? 'X' : '&nbsp;';
+    $ot_a2 = (strpos($otra_tit, 'A2') === 0) ? 'X' : '&nbsp;';
+    $ot_b1 = (strpos($otra_tit, 'B1') === 0) ? 'X' : '&nbsp;';
+    $ot_b2 = (strpos($otra_tit, 'B2') === 0) ? 'X' : '&nbsp;';
+    $ot_c1 = (strpos($otra_tit, 'C1') === 0) ? 'X' : '&nbsp;';
+    $ot_c2 = (strpos($otra_tit, 'C2') === 0) ? 'X' : '&nbsp;';
+    $ot_zz = (strpos($otra_tit, 'ZZ') === 0 || !empty($otra_tit_esp)) ? 'X' : '&nbsp;';
 
     // Grupo cotizacion
     $grupo_cot = trim($alumno['grupo_cotizacion'] ?? '');
@@ -481,14 +501,14 @@ if (empty($alumnos)) {
                     <div class="list-item"><span class="chk-box"><?= $e_81 ?></span> 81 - Doctorado Universitario.</div>
                     
                     <div class="box-header" style="margin-top: 15px;">OTRA TITULACIÓN</div>
-                    <div class="list-item"><span class="chk-box">&nbsp;</span> PR - Carnet profesional /Profesiones Reguladas.</div>
-                    <div class="list-item"><span class="chk-box">&nbsp;</span> A1 - Nivel de idioma A1 del MCER.</div>
-                    <div class="list-item"><span class="chk-box">&nbsp;</span> A2 - Nivel de idioma A2 del MCER.</div>
-                    <div class="list-item"><span class="chk-box">&nbsp;</span> B1 - Nivel de idioma B1 del MCER.</div>
-                    <div class="list-item"><span class="chk-box">&nbsp;</span> B2 - Nivel de idioma B2 del MCER.</div>
-                    <div class="list-item"><span class="chk-box">&nbsp;</span> C1 - Nivel de idioma C1 del MCER.</div>
-                    <div class="list-item"><span class="chk-box">&nbsp;</span> C2 - Nivel de idioma C2 del MCER.</div>
-                    <div class="list-item"><span class="chk-box">&nbsp;</span> ZZ - Otra: (Especificar) <span class="dotted-line" style="width: 150px;"></span></div>
+                    <div class="list-item"><span class="chk-box"><?= $ot_pr ?></span> PR - Carnet profesional /Profesiones Reguladas.</div>
+                    <div class="list-item"><span class="chk-box"><?= $ot_a1 ?></span> A1 - Nivel de idioma A1 del MCER.</div>
+                    <div class="list-item"><span class="chk-box"><?= $ot_a2 ?></span> A2 - Nivel de idioma A2 del MCER.</div>
+                    <div class="list-item"><span class="chk-box"><?= $ot_b1 ?></span> B1 - Nivel de idioma B1 del MCER.</div>
+                    <div class="list-item"><span class="chk-box"><?= $ot_b2 ?></span> B2 - Nivel de idioma B2 del MCER.</div>
+                    <div class="list-item"><span class="chk-box"><?= $ot_c1 ?></span> C1 - Nivel de idioma C1 del MCER.</div>
+                    <div class="list-item"><span class="chk-box"><?= $ot_c2 ?></span> C2 - Nivel de idioma C2 del MCER.</div>
+                    <div class="list-item"><span class="chk-box"><?= $ot_zz ?></span> ZZ - Otra: (Especificar) <span class="dotted-line" style="width: 150px;"><?= htmlspecialchars($otra_tit_esp) ?></span></div>
                 </td>
                 <td style="width: 50%;">
                     <div class="box-header">GRUPO DE COTIZACIÓN</div>
@@ -590,7 +610,7 @@ if (empty($alumnos)) {
                         Domicilio del Centro de Trabajo: <span class="dotted-line" style="width: 380px;"><?= htmlspecialchars($alumno['empresa_domicilio'] ?? '') ?></span>
                     </div>
                     <div class="field-row">
-                        Localidad <span class="dotted-line" style="width: 350px;"></span>
+                        Localidad <span class="dotted-line" style="width: 350px;"><?= htmlspecialchars($alumno['empresa_localidad'] ?? '') ?></span>
                         C.P. <span class="dotted-line" style="width: 100px;"><?= htmlspecialchars($alumno['empresa_cp'] ?? '') ?></span>
                     </div>
                 </td>

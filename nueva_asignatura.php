@@ -1,6 +1,7 @@
 <?php
 // nueva_asignatura.php
-require_once 'includes/auth.php'; // Verifica login y permisos
+require_once 'includes/auth.php';
+require_permission([ROLE_ADMIN, ROLE_COORD]); // Verifica login y permisos
 
 $sectores = [
     'Abogados', 'Acción e Intervención Social', 'Administracion y gestion', 'Agencias de Viaje', 

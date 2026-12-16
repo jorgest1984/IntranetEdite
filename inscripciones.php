@@ -22,6 +22,7 @@ $planes = [];
 
 try {
     $convocatorias = $pdo->query("SELECT id, nombre FROM convocatorias ORDER BY nombre ASC LIMIT 50")->fetchAll();
+    $planes = $pdo->query("SELECT id, nombre FROM planes ORDER BY nombre ASC")->fetchAll();
     
     // Obtener Comerciales (Rol 'Comercial' o buscando por nombre de rol similar)
     $stmtComerciales = $pdo->query("SELECT u.id, u.nombre, u.apellidos FROM usuarios u JOIN roles r ON u.rol_id = r.id WHERE r.nombre LIKE '%Comercial%' AND u.activo = 1 ORDER BY u.nombre ASC");
@@ -107,7 +108,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'GET' && (isset($_GET['curso']) || isset($_GET
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Inscripciones - <?= APP_NAME ?></title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/main.css">
+    <link rel="stylesheet" href="css/main.css?v=2">
     <style>
         /* ===== INSCRIPCIONES PREMIUM STYLES ===== */
 
@@ -175,17 +176,30 @@ if ($_SERVER['REQUEST_METHOD'] == 'GET' && (isset($_GET['curso']) || isset($_GET
         }
 
         .form-control-edit {
-            padding: 0.45rem 0.75rem;
-            border: 1px solid var(--border-color);
-            border-radius: 7px;
-            font-size: 0.8rem;
-            background: var(--input-bg);
+            padding: 0.4rem 0.75rem !important;
+            border: 1.5px solid var(--border-color);
+            border-radius: 8px;
+            font-size: 0.82rem !important;
+            background-color: var(--input-bg);
             color: var(--text-color);
             outline: none;
             transition: border-color 0.2s, box-shadow 0.2s;
             width: 100%;
             box-sizing: border-box;
-            height: 36px;
+            min-height: 38px !important;
+            height: auto !important;
+            line-height: 1.3 !important;
+        }
+
+        select.form-control-edit {
+            padding: 0 2.1rem 0 0.75rem !important;
+            height: 38px !important;
+            min-height: 38px !important;
+            line-height: 1.25 !important;
+            background-image: url("data:image/svg+xml;utf8,<svg fill='%23475569' height='22' viewBox='0 0 24 24' width='22' xmlns='http://www.w3.org/2000/svg'><path d='M7 10l5 5 5-5z'/><path d='M0 0h24v24H0z' fill='none'/></svg>") !important;
+            background-repeat: no-repeat !important;
+            background-position: right 0.5rem center !important;
+            background-size: 1.15rem !important;
         }
 
         .form-control-edit:focus {
@@ -567,7 +581,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'GET' && (isset($_GET['curso']) || isset($_GET
                         </div>
                         <div class="form-group-custom span-4">
                             <label>Plan</label>
-                            <select name="plan" class="form-control-edit"><option value="">— Todos los planes —</option></select>
+                            <select name="plan" class="form-control-edit">
+                                <option value="">— Todos los planes —</option>
+                                <?php foreach($planes as $pl): ?>
+                                    <option value="<?= $pl['id'] ?>" <?= ($_GET['plan'] ?? '') == $pl['id'] ? 'selected' : '' ?>><?= htmlspecialchars($pl['nombre']) ?></option>
+                                <?php endforeach; ?>
+                            </select>
                         </div>
                         <div class="form-group-custom span-3">
                             <label>Estado</label>

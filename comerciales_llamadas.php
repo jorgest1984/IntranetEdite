@@ -50,56 +50,85 @@ try {
     $destinatarios = $stmtDest->fetchAll();
 } catch (Exception $e) {}
 
-// LÓGICA DE BÚSQUEDA REAL
+// LÓGICA DE BÚSQUEDA REAL (carga automática de las últimas llamadas al entrar)
 $llamadas = [];
-$searchPerformed = false;
+$searchPerformed = true;
 
-if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['buscar'])) {
-    $searchPerformed = true;
-    try {
-        $where = ["1=1"];
-        $params = [];
-        
-        if (!empty($_GET['fecha_desde'])) {
-            $where[] = "ts.fecha >= ?";
-            $params[] = $_GET['fecha_desde'];
-        }
-        if (!empty($_GET['fecha_hasta'])) {
-            $where[] = "ts.fecha <= ?";
-            $params[] = $_GET['fecha_hasta'];
-        }
-        if ($is_comercial_only) {
-            $where[] = "ts.usuario_id = ?";
-            $params[] = $_SESSION['user_id'];
-        } elseif (!empty($_GET['comercial_id'])) {
-            $where[] = "ts.usuario_id = ?";
-            $params[] = $_GET['comercial_id'];
-        }
-        if (!empty($_GET['destinatario_id'])) {
-            $where[] = "ts.empresa_id = ?";
-            $params[] = $_GET['destinatario_id'];
-        }
-        if (!empty($_GET['resultado'])) {
-            $where[] = "ts.resultado = ?";
-            $params[] = $_GET['resultado'];
-        }
-
-        $sql = "SELECT ts.*, a.nombre as alumno_nombre, a.primer_apellido as alumno_apellido, e.nombre as empresa_nombre, c.nombre as curso_nombre, u.nombre as comercial_nombre, u.apellidos as comercial_apellidos,
-                       (SELECT conv.nombre FROM matriculas m JOIN convocatorias conv ON m.convocatoria_id = conv.id WHERE m.alumno_id = a.id ORDER BY m.id DESC LIMIT 1) as convocatoria_nombre
-                FROM tutorias_seguimiento ts
-                LEFT JOIN alumnos a ON ts.alumno_id = a.id
-                LEFT JOIN empresas e ON ts.empresa_id = e.id
-                LEFT JOIN cursos c ON ts.curso_id = c.id
-                LEFT JOIN usuarios u ON ts.usuario_id = u.id
-                WHERE " . implode(" AND ", $where) . " 
-                ORDER BY ts.fecha DESC, ts.hora DESC LIMIT 200";
-                
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute($params);
-        $llamadas = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    } catch (Exception $e) {
-        $error = "Error al realizar la búsqueda: " . $e->getMessage();
+try {
+    $where = ["1=1"];
+    $params = [];
+    
+    if (!empty($_GET['fecha_desde'])) {
+        $where[] = "ts.fecha >= ?";
+        $params[] = $_GET['fecha_desde'];
     }
+    if (!empty($_GET['fecha_hasta'])) {
+        $where[] = "ts.fecha <= ?";
+        $params[] = $_GET['fecha_hasta'];
+    }
+    if ($is_comercial_only) {
+        $where[] = "ts.usuario_id = ?";
+        $params[] = $_SESSION['user_id'];
+    } elseif (!empty($_GET['comercial_id'])) {
+        $where[] = "ts.usuario_id = ?";
+        $params[] = $_GET['comercial_id'];
+    }
+    if (!empty($_GET['destinatario_id'])) {
+        $where[] = "ts.empresa_id = ?";
+        $params[] = $_GET['destinatario_id'];
+    }
+    if (!empty($_GET['enviada_info'])) {
+        $where[] = "ts.enviada_info = ?";
+        $params[] = $_GET['enviada_info'];
+    }
+    if (!empty($_GET['resultado'])) {
+        $where[] = "ts.resultado = ?";
+        $params[] = $_GET['resultado'];
+    }
+    if (!empty($_GET['q'])) {
+        $qSearch = trim($_GET['q']);
+        $qLike = "%$qSearch%";
+        $qDigits = preg_replace('/\D+/', '', $qSearch);
+        $qConds = [
+            "a.nombre LIKE ?",
+            "a.primer_apellido LIKE ?",
+            "a.segundo_apellido LIKE ?",
+            "CONCAT_WS(' ', a.nombre, a.primer_apellido, a.segundo_apellido) LIKE ?",
+            "a.dni LIKE ?",
+            "a.telefono LIKE ?",
+            "a.telefono_empresa LIKE ?",
+            "e.nombre LIKE ?",
+            "ts.empresa LIKE ?",
+            "ts.asunto LIKE ?",
+            "ts.notas LIKE ?"
+        ];
+        for ($i = 0; $i < 11; $i++) {
+            $params[] = $qLike;
+        }
+        if (strlen($qDigits) >= 3) {
+            $qConds[] = "REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(a.telefono, ''), ' ', ''), '-', ''), '.', ''), '+', '') LIKE ?";
+            $qConds[] = "REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(a.telefono_empresa, ''), ' ', ''), '-', ''), '.', ''), '+', '') LIKE ?";
+            $params[] = "%$qDigits%";
+            $params[] = "%$qDigits%";
+        }
+        $where[] = "(" . implode(" OR ", $qConds) . ")";
+    }
+
+    $sql = "SELECT ts.*, a.nombre as alumno_nombre, a.primer_apellido as alumno_apellido, a.segundo_apellido as alumno_segundo_apellido, a.telefono as alumno_telefono, a.telefono_empresa as alumno_telefono_empresa, e.nombre as empresa_nombre, c.nombre_largo as curso_nombre, u.nombre as comercial_nombre, u.apellidos as comercial_apellidos,
+                   (SELECT conv.nombre FROM matriculas m JOIN convocatorias conv ON m.convocatoria_id = conv.id WHERE m.alumno_id = a.id ORDER BY m.id DESC LIMIT 1) as convocatoria_nombre
+            FROM tutorias_seguimiento ts
+            LEFT JOIN alumnos a ON ts.alumno_id = a.id
+            LEFT JOIN empresas e ON ts.empresa_id = e.id
+            LEFT JOIN cursos c ON ts.curso_id = c.id
+            LEFT JOIN usuarios u ON ts.usuario_id = u.id
+            WHERE " . implode(" AND ", $where) . " 
+            ORDER BY ts.fecha DESC, ts.hora DESC, ts.id DESC LIMIT 200";
+            
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $llamadas = $stmt->fetchAll(PDO::FETCH_ASSOC);
+} catch (Exception $e) {
+    $error = "Error al realizar la búsqueda: " . $e->getMessage();
 }
 ?>
 <!DOCTYPE html>
@@ -637,37 +666,225 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['buscar'])) {
                 </button>
             </div>
 
-            <div class="search-card">
-                <div class="card-header-custom">
-                    <h2>LLAMADAS REALIZADAS - CAMPOS DE BÚSQUEDA</h2>
-                </div>
-                <form class="search-form" method="GET">
-                    <input type="hidden" name="buscar" value="1">
-                    
-                    <!-- Fila 1: Fechas -->
-                    <div class="search-row">
-                        <div class="form-group">
-                            <label>Desde:</label>
-                            <div class="date-input-container">
-                                <input type="date" name="fecha_desde" value="<?= htmlspecialchars($_GET['fecha_desde'] ?? '') ?>" class="form-control">
-                                <span>»</span>
-                            </div>
-                        </div>
-                        <div class="form-group">
-                            <label>Hasta:</label>
-                            <div class="date-input-container">
-                                <input type="date" name="fecha_hasta" value="<?= htmlspecialchars($_GET['fecha_hasta'] ?? '') ?>" class="form-control">
-                                <span>»</span>
-                            </div>
-                        </div>
-                    </div>
+            <style>
+                .llam-filter-card {
+                    background: var(--v2-surface, #ffffff);
+                    border: 1px solid var(--v2-border, rgba(15,23,42,0.08));
+                    border-radius: 18px;
+                    padding: 1.35rem 1.5rem 1.4rem;
+                    margin-bottom: 1.5rem;
+                    box-shadow: var(--v2-shadow-sm, 0 2px 10px rgba(15,23,42,0.05));
+                }
+                .llam-filter-head {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    flex-wrap: wrap;
+                    gap: 10px;
+                    padding-bottom: 0.95rem;
+                    margin-bottom: 1.15rem;
+                    border-bottom: 1px solid var(--v2-border, rgba(15,23,42,0.08));
+                }
+                .llam-filter-title {
+                    display: flex;
+                    align-items: center;
+                    gap: 10px;
+                }
+                .llam-filter-icon {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 10px;
+                    background: rgba(37, 99, 235, 0.12);
+                    color: #2563eb;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    font-size: 1rem;
+                    flex-shrink: 0;
+                }
+                .llam-filter-head h2 {
+                    margin: 0;
+                    font-size: 1rem;
+                    font-weight: 800;
+                    color: var(--v2-ink, #0f172a);
+                    letter-spacing: -0.01em;
+                }
+                .llam-grid {
+                    display: grid;
+                    grid-template-columns: repeat(12, minmax(0, 1fr));
+                    gap: 1rem 1.1rem;
+                }
+                .lg-2 { grid-column: span 2; }
+                .lg-3 { grid-column: span 3; }
+                .lg-4 { grid-column: span 4; }
+                .lg-5 { grid-column: span 5; }
+                .lg-6 { grid-column: span 6; }
+                .llam-field {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 6px;
+                    min-width: 0;
+                }
+                .llam-field label {
+                    font-size: 0.74rem !important;
+                    font-weight: 700 !important;
+                    text-transform: uppercase;
+                    letter-spacing: 0.04em;
+                    color: var(--v2-ink-2, #475569) !important;
+                    margin: 0 !important;
+                }
+                .llam-field .form-control {
+                    width: 100% !important;
+                    min-height: 42px;
+                    box-sizing: border-box;
+                    padding: 0.52rem 0.85rem !important;
+                    border-radius: 11px !important;
+                    border: 1.5px solid var(--v2-border-strong, #cbd5e1) !important;
+                    background: var(--v2-surface-2, #f8fafc) !important;
+                    color: var(--v2-ink, #0f172a) !important;
+                    font-size: 0.9rem !important;
+                }
+                .llam-field .form-control:focus {
+                    background: var(--v2-surface, #ffffff) !important;
+                    border-color: #2563eb !important;
+                    box-shadow: 0 0 0 3.5px rgba(37, 99, 235, 0.14) !important;
+                }
+                .llam-actions-bar {
+                    display: flex;
+                    align-items: center;
+                    justify-content: flex-end;
+                    flex-wrap: wrap;
+                    gap: 10px;
+                    margin-top: 1.25rem;
+                    padding-top: 1rem;
+                    border-top: 1px solid var(--v2-border, rgba(15,23,42,0.08));
+                }
+                .llam-btn-clear {
+                    padding: 0.62rem 1.15rem;
+                    border-radius: 10px;
+                    font-size: 0.84rem;
+                    font-weight: 600;
+                    text-decoration: none;
+                    color: var(--v2-ink-2, #475569);
+                    background: var(--v2-surface-2, #f1f5f9);
+                    border: 1px solid var(--v2-border-strong, #cbd5e1);
+                }
+                .llam-btn-clear:hover {
+                    background: #e2e8f0;
+                }
+                @media (max-width: 960px) {
+                    .lg-2, .lg-3, .lg-4, .lg-5, .lg-6 { grid-column: span 6; }
+                }
+                @media (max-width: 600px) {
+                    .lg-2, .lg-3, .lg-4, .lg-5, .lg-6 { grid-column: span 12; }
+                    .llam-actions-bar { justify-content: stretch; }
+                    .llam-actions-bar > * { flex: 1; justify-content: center; }
+                }
+                @media print {
+                    .llam-filter-card, .llam-top-scroll, #llamFixedScrollBar { display: none !important; }
+                }
+                .results-section {
+                    overflow: visible !important;
+                }
+                .llam-top-scroll {
+                    overflow-x: auto;
+                    overflow-y: hidden;
+                    width: 100%;
+                    margin-bottom: 6px;
+                    scrollbar-width: thin;
+                    scrollbar-color: #2563eb #e2e8f0;
+                }
+                .llam-top-scroll::-webkit-scrollbar,
+                #llamadasTableResp::-webkit-scrollbar,
+                #llamFixedScrollBar::-webkit-scrollbar {
+                    height: 11px;
+                }
+                .llam-top-scroll::-webkit-scrollbar-track,
+                #llamadasTableResp::-webkit-scrollbar-track,
+                #llamFixedScrollBar::-webkit-scrollbar-track {
+                    background: #e2e8f0;
+                    border-radius: 6px;
+                }
+                .llam-top-scroll::-webkit-scrollbar-thumb,
+                #llamadasTableResp::-webkit-scrollbar-thumb,
+                #llamFixedScrollBar::-webkit-scrollbar-thumb {
+                    background: #2563eb;
+                    border-radius: 6px;
+                }
+                .llam-top-scroll-inner {
+                    height: 1px;
+                }
+                #llamadasTableResp {
+                    width: 100%;
+                    overflow-x: auto !important;
+                    overflow-y: visible !important;
+                    border-radius: 14px;
+                    border: 1px solid var(--v2-border, #e2e8f0);
+                    scrollbar-width: thin;
+                    scrollbar-color: #2563eb #e2e8f0;
+                }
+                #llamadasTableResp .table-custom {
+                    width: 100%;
+                    min-width: 1380px;
+                    table-layout: auto;
+                }
+                #llamadasTableResp .table-custom td {
+                    vertical-align: top;
+                    white-space: normal;
+                    word-break: break-word;
+                }
+                #llamFixedScrollBar {
+                    display: none;
+                    position: fixed;
+                    bottom: 0;
+                    z-index: 950;
+                    overflow-x: auto;
+                    overflow-y: hidden;
+                    background: rgba(248, 250, 252, 0.94);
+                    border-top: 1px solid #cbd5e1;
+                    padding: 4px 0;
+                    backdrop-filter: blur(6px);
+                }
+                #llamFixedScrollBar.visible {
+                    display: block;
+                }
+            </style>
 
-                    <!-- Fila 2: Filtros -->
-                    <div class="search-row">
-                        <div class="form-group" <?= $is_comercial_only ? 'style="display:none;"' : '' ?>>
-                            <label>Comercial:</label>
-                            <select name="comercial_id" class="form-control" style="width: 250px;">
-                                <option value="">--- Seleccionar ---</option>
+            <div class="llam-filter-card">
+                <div class="llam-filter-head">
+                    <div class="llam-filter-title">
+                        <span class="llam-filter-icon">📞</span>
+                        <h2>Llamadas Realizadas — Filtros de Búsqueda</h2>
+                    </div>
+                    <?php if (!empty($_GET['q']) || !empty($_GET['fecha_desde']) || !empty($_GET['fecha_hasta']) || !empty($_GET['comercial_id']) || !empty($_GET['destinatario_id']) || !empty($_GET['enviada_info']) || !empty($_GET['resultado'])): ?>
+                        <a href="comerciales_llamadas.php" class="llam-btn-clear">✕ Limpiar filtros</a>
+                    <?php endif; ?>
+                </div>
+
+                <form method="GET">
+                    <input type="hidden" name="buscar" value="1">
+
+                    <div class="llam-grid">
+                        <!-- Fila 1 -->
+                        <div class="llam-field lg-6">
+                            <label>Alumno / Teléfono / DNI</label>
+                            <input type="text" name="q" value="<?= htmlspecialchars($_GET['q'] ?? '') ?>" placeholder="Nombre, apellidos, teléfono o DNI..." class="form-control">
+                        </div>
+                        <div class="llam-field lg-3">
+                            <label>Fecha Desde</label>
+                            <input type="date" name="fecha_desde" value="<?= htmlspecialchars($_GET['fecha_desde'] ?? '') ?>" class="form-control">
+                        </div>
+                        <div class="llam-field lg-3">
+                            <label>Fecha Hasta</label>
+                            <input type="date" name="fecha_hasta" value="<?= htmlspecialchars($_GET['fecha_hasta'] ?? '') ?>" class="form-control">
+                        </div>
+
+                        <!-- Fila 2 -->
+                        <?php if (!$is_comercial_only): ?>
+                        <div class="llam-field lg-3">
+                            <label>Comercial</label>
+                            <select name="comercial_id" class="form-control">
+                                <option value="">Todos los comerciales</option>
                                 <?php foreach($comerciales as $c): ?>
                                     <option value="<?= $c['id'] ?>" <?= ($_GET['comercial_id'] ?? '') == $c['id'] ? 'selected' : '' ?>>
                                         <?= htmlspecialchars($c['nombre'] . ' ' . $c['apellidos']) ?>
@@ -675,10 +892,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['buscar'])) {
                                 <?php endforeach; ?>
                             </select>
                         </div>
-                        <div class="form-group">
-                            <label>Destinatario:</label>
-                            <select name="destinatario_id" class="form-control" style="width: 200px;">
-                                <option value="">--- Todos ---</option>
+                        <?php endif; ?>
+                        <div class="llam-field <?= $is_comercial_only ? 'lg-5' : 'lg-4' ?>">
+                            <label>Destinatario / Empresa</label>
+                            <select name="destinatario_id" class="form-control">
+                                <option value="">Todas las empresas</option>
                                 <?php foreach($destinatarios as $d): ?>
                                     <option value="<?= $d['id'] ?>" <?= ($_GET['destinatario_id'] ?? '') == $d['id'] ? 'selected' : '' ?>>
                                         <?= htmlspecialchars($d['nombre']) ?>
@@ -686,19 +904,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['buscar'])) {
                                 <?php endforeach; ?>
                             </select>
                         </div>
-                        <div class="form-group">
-                            <label>Enviada info:</label>
-                            <select name="enviada_info" class="form-control" style="width: 80px;">
-                                <option value="">---</option>
+                        <div class="llam-field <?= $is_comercial_only ? 'lg-3' : 'lg-2' ?>">
+                            <label>Enviada Info</label>
+                            <select name="enviada_info" class="form-control">
+                                <option value="">Todas</option>
                                 <?php foreach($enviada_info_options as $opt): ?>
                                     <option value="<?= $opt ?>" <?= ($_GET['enviada_info'] ?? '') == $opt ? 'selected' : '' ?>><?= $opt ?></option>
                                 <?php endforeach; ?>
                             </select>
                         </div>
-                        <div class="form-group">
-                            <label>Resultado:</label>
-                            <select name="resultado" class="form-control" style="width: 180px;">
-                                <option value="">--- Todos ---</option>
+                        <div class="llam-field <?= $is_comercial_only ? 'lg-4' : 'lg-3' ?>">
+                            <label>Resultado</label>
+                            <select name="resultado" class="form-control">
+                                <option value="">Todos los resultados</option>
                                 <?php foreach($resultados as $res): ?>
                                     <option value="<?= $res ?>" <?= ($_GET['resultado'] ?? '') == $res ? 'selected' : '' ?>><?= $res ?></option>
                                 <?php endforeach; ?>
@@ -706,17 +924,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['buscar'])) {
                         </div>
                     </div>
 
-                    <div style="margin-top: 18px; display: flex; justify-content: center;">
-                        <div class="btn-actions-row">
-                            <button type="submit" class="btn-buscar">
-                                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-                                Buscar
-                            </button>
-                            <button type="button" class="btn-print" onclick="window.print()">
-                                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" style="flex-shrink: 0;"><path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/></svg>
-                                Imprimir
-                            </button>
-                        </div>
+                    <div class="llam-actions-bar">
+                        <button type="button" class="btn-print" onclick="window.print()" style="min-height: 40px;">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" style="flex-shrink: 0;"><path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/></svg>
+                            Imprimir
+                        </button>
+                        <button type="submit" class="btn-buscar" style="min-height: 40px; padding: 0 1.5rem;">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+                            Buscar
+                        </button>
                     </div>
                 </form>
             </div>
@@ -730,20 +946,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['buscar'])) {
                     <h2>RESULTADO DE LA BÚSQUEDA</h2>
                 </div>
                 
-                <div class="table-responsive">
+                <div class="llam-top-scroll" id="llamTopScroll"><div class="llam-top-scroll-inner" id="llamTopScrollInner"></div></div>
+                <div class="table-responsive" id="llamadasTableResp">
                     <table class="table-custom">
                         <thead>
                             <tr>
-                                <th style="width: 20%;">Empresa/Contacto</th>
-                                <th style="width: 8%;">Fecha</th>
-                                <th style="width: 8%;">Hora</th>
-                                <th style="width: 10%;">Asunto</th>
-                                <th>Notas</th>
-                                <th style="width: 12%;">Comercial</th>
-                                <th style="width: 8%;">Enviada info</th>
-                                <th style="width: 8%;">Fecha envio info</th>
-                                <th style="width: 10%;">Resultado</th>
-                                <th style="width: 50px;"></th>
+                                <th style="min-width: 210px;">Empresa/Contacto</th>
+                                <th style="min-width: 95px;">Fecha</th>
+                                <th style="min-width: 85px;">Hora</th>
+                                <th style="min-width: 150px;">Asunto</th>
+                                <th style="min-width: 340px;">Notas</th>
+                                <th style="min-width: 140px;">Comercial</th>
+                                <th style="min-width: 95px;">Enviada info</th>
+                                <th style="min-width: 115px;">Fecha envío info</th>
+                                <th style="min-width: 120px;">Resultado</th>
+                                <th style="min-width: 75px;">Acciones</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -779,6 +996,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['buscar'])) {
                                 ?>
                                     <tr style="<?= $row_style ?>">
                                         <td class="cell-bold-blue"><?= htmlspecialchars($display_name) ?>
+                                            <?php
+                                                $tels = array_filter([trim($ll['alumno_telefono'] ?? ''), trim($ll['alumno_telefono_empresa'] ?? '')]);
+                                                if (!empty($tels)):
+                                            ?>
+                                                <div style="font-size: 0.7rem; color: #334155; font-weight: 600; margin-top: 2px;">
+                                                    📞 <?= htmlspecialchars(implode(' / ', array_unique($tels))) ?>
+                                                </div>
+                                            <?php endif; ?>
                                             <?php if (!empty($ll['convocatoria_nombre'])): ?>
                                                 <div style="font-size: 0.65rem; color: #64748b; font-weight: normal; margin-top: 2px;">
                                                     <?= htmlspecialchars($ll['convocatoria_nombre']) ?>
@@ -813,6 +1038,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['buscar'])) {
                         </tbody>
                     </table>
                 </div>
+                <script>
+                (function() {
+                    const mainScroll = document.getElementById('llamadasTableResp');
+                    const topScroll = document.getElementById('llamTopScroll');
+                    const topInner = document.getElementById('llamTopScrollInner');
+                    if (!mainScroll || !topScroll || !topInner) return;
+
+                    const fixedBar = document.createElement('div');
+                    fixedBar.id = 'llamFixedScrollBar';
+                    const fixedInner = document.createElement('div');
+                    fixedInner.style.height = '1px';
+                    fixedBar.appendChild(fixedInner);
+                    document.body.appendChild(fixedBar);
+
+                    function syncGeometry() {
+                        const tbl = mainScroll.querySelector('table');
+                        const sw = tbl ? tbl.scrollWidth : mainScroll.scrollWidth;
+                        const hasOverflow = sw > mainScroll.clientWidth + 2;
+                        topScroll.style.display = hasOverflow ? 'block' : 'none';
+                        topInner.style.width = sw + 'px';
+
+                        const rect = mainScroll.getBoundingClientRect();
+                        fixedBar.style.left = rect.left + 'px';
+                        fixedBar.style.width = rect.width + 'px';
+                        fixedInner.style.width = sw + 'px';
+
+                        const showFixed = hasOverflow && rect.top < window.innerHeight - 60 && rect.bottom > window.innerHeight;
+                        fixedBar.classList.toggle('visible', showFixed);
+                    }
+
+                    let lock = false;
+                    function syncFrom(src) {
+                        if (lock) return;
+                        lock = true;
+                        const x = src.scrollLeft;
+                        if (src !== mainScroll) mainScroll.scrollLeft = x;
+                        if (src !== topScroll) topScroll.scrollLeft = x;
+                        if (src !== fixedBar) fixedBar.scrollLeft = x;
+                        requestAnimationFrame(() => { lock = false; });
+                    }
+
+                    mainScroll.addEventListener('scroll', () => syncFrom(mainScroll));
+                    topScroll.addEventListener('scroll', () => syncFrom(topScroll));
+                    fixedBar.addEventListener('scroll', () => syncFrom(fixedBar));
+                    window.addEventListener('scroll', syncGeometry, { passive: true });
+                    window.addEventListener('resize', syncGeometry);
+                    syncGeometry();
+                })();
+                </script>
             </div>
 
             <div style="text-align: center;">
@@ -831,11 +1105,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['buscar'])) {
             </div>
             <div class="modal-body-custom">
                 <p style="margin: 0 0 15px 0; font-size: 0.8rem; color: #64748b; font-weight: 500;">
-                    Busca al alumno por su nombre, apellidos o DNI para iniciar el registro de la llamada.
+                    Busca al alumno por su nombre, apellidos, teléfono o DNI para iniciar el registro de la llamada.
                 </p>
                 <div class="search-wrapper">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                    <input type="text" id="studentSearchInput" class="search-input-modal" placeholder="Ej: Juan Pérez o 12345678Z" autocomplete="off" oninput="debounceSearch()">
+                    <input type="text" id="studentSearchInput" class="search-input-modal" placeholder="Ej: Juan Pérez, 628051257 o 12345678Z" autocomplete="off" oninput="debounceSearch()">
                 </div>
                 <div id="searchResults" class="results-container">
                     <!-- Dynamic items will be added here -->
@@ -909,12 +1183,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['buscar'])) {
                         } else {
                             let html = '';
                             data.forEach(student => {
-                                const fullName = `${student.nombre} ${student.primer_apellido}`;
+                                const fullName = [student.nombre, student.primer_apellido, student.segundo_apellido].filter(Boolean).join(' ');
+                                const phones = [student.telefono, student.telefono_empresa].filter(p => p && p.trim() !== '');
+                                const metaParts = [];
+                                if (phones.length > 0) metaParts.push('Tel: ' + phones.join(' / '));
+                                if (student.dni) metaParts.push('DNI/NIE: ' + student.dni);
+                                const metaText = metaParts.length > 0 ? metaParts.join(' · ') : 'Sin teléfono ni DNI';
                                 html += `
                                     <a href="ficha_llamada.php?alumno_id=${student.id}" class="result-item">
                                         <div class="result-student-info">
                                             <span class="result-student-name">${escapeHTML(fullName)}</span>
-                                            <span class="result-student-dni">DNI/NIE: ${escapeHTML(student.dni || 'No indicado')}</span>
+                                            <span class="result-student-dni">${escapeHTML(metaText)}</span>
                                         </div>
                                         <span class="result-action-label">Seleccionar &raquo;</span>
                                     </a>

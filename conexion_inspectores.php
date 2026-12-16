@@ -600,8 +600,11 @@ $current_page = 'conexion_inspectores.php';
                                         <a href="logs_inspector.php?grupo_id=<?= $g['grupo_id'] ?>" class="btn-action btn-action-primary">
                                             🔍 Logs Localizados
                                         </a>
-                                        <a href="pdf_informe_conexion_inspector.php?grupo_id=<?= $g['grupo_id'] ?>" target="_blank" class="btn-action btn-action-pdf" title="Descargar Informe PDF">
-                                            📄 PDF
+                                        <a href="pdf_informe_conexion_inspector.php?grupo_id=<?= $g['grupo_id'] ?>" target="_blank" class="btn-action btn-action-pdf" title="Descargar Informe de Conexión PDF">
+                                            📄 Informe
+                                        </a>
+                                        <a href="pdf_acceso_inspector_fundae.php?grupo_id=<?= $g['grupo_id'] ?>&download=1" class="btn-action" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;" title="Descargar Documento de Claves para FUNDAE">
+                                            🔑 PDF FUNDAE
                                         </a>
                                     </div>
                                 </td>

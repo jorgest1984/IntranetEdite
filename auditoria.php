@@ -17,10 +17,10 @@ $accion = isset($_GET['accion']) ? $_GET['accion'] : '';
 $fecha_desde = isset($_GET['fecha_desde']) ? $_GET['fecha_desde'] : date('Y-m-d', strtotime('-30 days'));
 $fecha_hasta = isset($_GET['fecha_hasta']) ? $_GET['fecha_hasta'] : date('Y-m-d');
 
-// Consulta de logs
+// Consulta de logs (LEFT JOIN para incluir intentos fallidos de usuarios desconocidos)
 $query = "SELECT a.*, u.username, u.nombre, u.apellidos 
           FROM audit_log a 
-          JOIN usuarios u ON a.usuario_id = u.id 
+          LEFT JOIN usuarios u ON a.usuario_id = u.id 
           WHERE DATE(a.fecha) >= ? AND DATE(a.fecha) <= ?";
 $params = [$fecha_desde, $fecha_hasta];
 
@@ -29,11 +29,14 @@ if ($user_id > 0) {
     $params[] = $user_id;
 }
 if (!empty($accion)) {
-    $query .= " AND a.accion LIKE ?";
+    $query .= " AND (a.accion LIKE ? OR a.entidad LIKE ? OR a.datos_nuevos LIKE ? OR a.datos_antiguos LIKE ?)";
+    $params[] = "%$accion%";
+    $params[] = "%$accion%";
+    $params[] = "%$accion%";
     $params[] = "%$accion%";
 }
 
-$query .= " ORDER BY a.fecha DESC LIMIT 200";
+$query .= " ORDER BY a.fecha DESC LIMIT 500";
 $stmt = $pdo->prepare($query);
 $stmt->execute($params);
 $logs = $stmt->fetchAll();
@@ -176,9 +179,9 @@ $usuarios = $pdo->query("SELECT id, username FROM usuarios ORDER BY username ASC
                         <th>Fecha/Hora</th>
                         <th>Usuario</th>
                         <th>Acción</th>
-                        <th>Módulo</th>
-                        <th>ID Entidad</th>
-                        <th>IP / Navegador</th>
+                        <th>Módulo / ID</th>
+                        <th>Detalles / Cambios Realizados</th>
+                        <th>IP</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -195,19 +198,31 @@ $usuarios = $pdo->query("SELECT id, username FROM usuarios ORDER BY username ASC
                                     <?= date('d/m/Y H:i:s', strtotime($log['fecha'])) ?>
                                 </td>
                                 <td>
-                                    <strong><?= htmlspecialchars($log['username']) ?></strong><br>
+                                    <strong><?= htmlspecialchars($log['username'] ?: 'Desconocido') ?></strong><br>
                                     <span style="font-size: 0.75rem; color: var(--text-muted);">
-                                        <?= htmlspecialchars($log['nombre'] . ' ' . $log['apellidos']) ?>
+                                        <?= htmlspecialchars(trim(($log['nombre'] ?? '') . ' ' . ($log['apellidos'] ?? ''))) ?>
                                     </span>
                                 </td>
                                 <td>
-                                    <span class="badge-action"><?= htmlspecialchars($log['accion']) ?></span>
+                                    <span class="badge-action" style="<?= strpos($log['accion'], 'BLOQUEADO') !== false || strpos($log['accion'], 'FAIL') !== false ? 'background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5;' : '' ?>"><?= htmlspecialchars($log['accion']) ?></span>
                                 </td>
-                                <td><?= htmlspecialchars($log['entidad']) ?></td>
-                                <td><?= $log['entidad_id'] ?: '-' ?></td>
-                                <td class="log-details" title="<?= htmlspecialchars($log['user_agent']) ?>">
-                                    <?= htmlspecialchars($log['ip_address']) ?><br>
-                                    <span style="font-size: 0.7rem;"><?= htmlspecialchars(substr($log['user_agent'], 0, 50)) ?>...</span>
+                                <td style="white-space: nowrap;">
+                                    <?= htmlspecialchars($log['entidad']) ?>
+                                    <?= $log['entidad_id'] ? ' <strong>#' . (int)$log['entidad_id'] . '</strong>' : '' ?>
+                                </td>
+                                <td style="font-size: 0.76rem; max-width: 380px; word-break: break-word;">
+                                    <?php if (!empty($log['datos_antiguos'])): ?>
+                                        <div style="color: #991b1b; margin-bottom: 3px;"><strong>Antes:</strong> <?= htmlspecialchars($log['datos_antiguos']) ?></div>
+                                    <?php endif; ?>
+                                    <?php if (!empty($log['datos_nuevos'])): ?>
+                                        <div style="color: #166534;"><strong>Después:</strong> <?= htmlspecialchars($log['datos_nuevos']) ?></div>
+                                    <?php endif; ?>
+                                    <?php if (empty($log['datos_antiguos']) && empty($log['datos_nuevos'])): ?>
+                                        <span style="color: #94a3b8;">—</span>
+                                    <?php endif; ?>
+                                </td>
+                                <td class="log-details" title="<?= htmlspecialchars($log['user_agent'] ?? '') ?>" style="white-space: nowrap;">
+                                    <?= htmlspecialchars($log['ip_address'] ?? '') ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>

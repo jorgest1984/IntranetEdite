@@ -30,6 +30,7 @@ try {
 
 // 1. Obtener datos de cabecera
 $stmt = $pdo->prepare("SELECT g.*, af.num_accion, af.titulo as curso_titulo, 
+                              COALESCE(NULLIF(af.duracion, 0), NULLIF(g.horas_af, 0), 0) as horas_curso,
                               COALESCE(NULLIF(g.expediente, ''), c.codigo_expediente) as codigo_expediente, u.nombre as tutor_nombre, u.apellidos as tutor_apellidos, pd.dni as tutor_dni
                        FROM grupos g
                        JOIN acciones_formativas af ON g.accion_id = af.id
@@ -125,11 +126,12 @@ class ActaPDF extends FPDF {
         $this->SetFont('Arial', '', 9);
         $this->Cell(140, 5, pdf_utf8_to_iso($this->grupo['curso_titulo']), 0, 0);
         
-        // Nº horas (Assuming 20h or whatever is standard, maybe not in DB? We will use a placeholder or check if DB has horas)
+        // Nº horas
+        $horas_txt = !empty($this->grupo['horas_curso']) ? $this->grupo['horas_curso'] . ' h' : '20 h';
         $this->SetFont('Arial', 'B', 9);
         $this->Cell(20, 5, pdf_utf8_to_iso('Nº horas: '), 0, 0, 'R');
         $this->SetFont('Arial', '', 9);
-        $this->Cell(10, 5, '20 h', 0, 1, 'L');
+        $this->Cell(10, 5, $horas_txt, 0, 1, 'L');
         
         $this->Ln(5);
     }
@@ -156,8 +158,20 @@ $pdf->Cell(24, 6, '% CONTROLES', 1, 0, 'C');
 $pdf->Cell(20, 6, 'FINAL', 'LBR', 0, 'C');
 $pdf->Cell(20, 6, '', 'BR', 1, 'C'); // Under CALIFICACION but no text
 
-// Contenido de la tabla
-$pdf->SetFont('Arial', '', 9);
+// Contenido de la tabla (ajuste dinámico de altura de fila para que todo quepa en 1 página)
+$pdf->SetAutoPageBreak(true, 10);
+$numAlumnos = count($alumnos);
+if ($numAlumnos <= 18) {
+    $rowH = 6.5;
+    $rowFont = 9;
+} elseif ($numAlumnos <= 24) {
+    $rowH = 5.6;
+    $rowFont = 8.5;
+} else {
+    $rowH = 5.0;
+    $rowFont = 8;
+}
+$pdf->SetFont('Arial', '', $rowFont);
 
 if (empty($alumnos)) {
     $pdf->Cell(190, 8, pdf_utf8_to_iso('No hay alumnos matriculados en este grupo.'), 1, 1, 'C');
@@ -167,7 +181,13 @@ if (empty($alumnos)) {
         $nombre_completo = mb_strtoupper($apellidos . ', ' . $alumno['nombre']);
         
         $estado_upper = strtoupper(trim((string)($alumno['matricula_estado'] ?? '')));
-        $isBajaOrAbandono = in_array($estado_upper, ['BAJA', 'ABANDONO', 'CANCELADA', 'ANULADA']);
+        $isBajaOrAbandono = (
+            strpos($estado_upper, 'BAJA') !== false ||
+            strpos($estado_upper, 'ABANDONO') !== false ||
+            strpos($estado_upper, 'CANCELAD') !== false ||
+            strpos($estado_upper, 'ANULAD') !== false ||
+            !empty($alumno['fecha_abandono'])
+        );
         
         $e1_done = !empty($alumno['moodle_e1_completed']);
         $e2_done = !empty($alumno['moodle_e2_completed']);
@@ -175,50 +195,67 @@ if (empty($alumnos)) {
         
         $isCompleted = ($e1_done && $e2_done && $e3_done);
 
+        // Notas individuales (sin truncar con floor; mostrar 1 decimal si lo tiene)
+        $fmtInd = function($v) {
+            if ($v === null || $v === '') return '-';
+            $r = round((float)$v, 1);
+            return (floor($r) == $r) ? number_format($r, 0) : number_format($r, 1);
+        };
+        $e1 = $fmtInd($alumno['moodle_e1_grade']);
+        $e2 = $fmtInd($alumno['moodle_e2_grade']);
+        $e3 = $fmtInd($alumno['moodle_e3_grade']);
+
+        // Porcentaje de controles y nota media final (SOLO E2 y E3; E1 es prueba de nivel y no contabiliza)
+        $mediaNum = null;
+        $grades = [];
+        if ($alumno['moodle_e2_grade'] !== null && $alumno['moodle_e2_grade'] !== '') {
+            $grades[] = (float)$alumno['moodle_e2_grade'];
+        }
+        if ($alumno['moodle_e3_grade'] !== null && $alumno['moodle_e3_grade'] !== '') {
+            $grades[] = (float)$alumno['moodle_e3_grade'];
+        }
+
+        if ($isCompleted) {
+            $pctControles = '100.00%';
+            if (count($grades) > 0) {
+                $mediaNum = round(array_sum($grades) / count($grades), 1);
+            } elseif ($alumno['moodle_final_grade'] !== null && $alumno['moodle_final_grade'] !== '') {
+                $mediaNum = round((float)$alumno['moodle_final_grade'], 1);
+            } else {
+                $mediaNum = 10.0;
+            }
+            $media = number_format($mediaNum, 1);
+        } else {
+            $countDone = ($e1_done ? 1 : 0) + ($e2_done ? 1 : 0) + ($e3_done ? 1 : 0);
+            $pctControles = $countDone > 0 ? number_format(($countDone / 3) * 100, 2) . '%' : '0.00%';
+            $mediaNum = count($grades) > 0 ? round(array_sum($grades) / count($grades), 1) : null;
+            $media = $mediaNum !== null ? number_format($mediaNum, 1) : '-';
+        }
+
         if ($isBajaOrAbandono) {
-            $calificacion = 'ABANDONO';
-        } elseif ($isCompleted) {
+            $calificacion = 'NO APTO';
+        } elseif ($isCompleted && ($mediaNum === null || $mediaNum >= 5)) {
             $calificacion = 'APTO';
         } else {
             $calificacion = 'NO APTO';
         }
 
-        // Notas individuales
-        $e1 = ($alumno['moodle_e1_grade'] !== null && $alumno['moodle_e1_grade'] !== '') ? number_format(floor((float)$alumno['moodle_e1_grade']), 0) : '-';
-        $e2 = ($alumno['moodle_e2_grade'] !== null && $alumno['moodle_e2_grade'] !== '') ? number_format(floor((float)$alumno['moodle_e2_grade']), 0) : '-';
-        $e3 = ($alumno['moodle_e3_grade'] !== null && $alumno['moodle_e3_grade'] !== '') ? number_format(floor((float)$alumno['moodle_e3_grade']), 0) : '-';
-
-        // Porcentaje de controles y nota media final
-        if ($isCompleted) {
-            $pctControles = '100.00%';
-            $grades = [];
-            if ($alumno['moodle_e1_grade'] !== null && $alumno['moodle_e1_grade'] !== '') $grades[] = (float)$alumno['moodle_e1_grade'];
-            if ($alumno['moodle_e2_grade'] !== null && $alumno['moodle_e2_grade'] !== '') $grades[] = (float)$alumno['moodle_e2_grade'];
-            if ($alumno['moodle_e3_grade'] !== null && $alumno['moodle_e3_grade'] !== '') $grades[] = (float)$alumno['moodle_e3_grade'];
-            $media = count($grades) > 0 ? number_format(floor(array_sum($grades) / count($grades)), 0) : '10';
-        } else {
-            $countDone = ($e1_done ? 1 : 0) + ($e2_done ? 1 : 0) + ($e3_done ? 1 : 0);
-            $pctControles = $countDone > 0 ? number_format(($countDone / 3) * 100, 2) . '%' : '0.00%';
-            
-            $grades = [];
-            if ($e1_done && $alumno['moodle_e1_grade'] !== null) $grades[] = (float)$alumno['moodle_e1_grade'];
-            if ($e2_done && $alumno['moodle_e2_grade'] !== null) $grades[] = (float)$alumno['moodle_e2_grade'];
-            if ($e3_done && $alumno['moodle_e3_grade'] !== null) $grades[] = (float)$alumno['moodle_e3_grade'];
-            
-            $media = count($grades) > 0 ? number_format(floor(array_sum($grades) / count($grades)), 0) : '-';
-        }
-
-        $pdf->Cell(90, 7, pdf_utf8_to_iso($nombre_completo), 1, 0, 'L');
-        $pdf->Cell(12, 7, pdf_utf8_to_iso($e1), 1, 0, 'C');
-        $pdf->Cell(12, 7, pdf_utf8_to_iso($e2), 1, 0, 'C');
-        $pdf->Cell(12, 7, pdf_utf8_to_iso($e3), 1, 0, 'C');
-        $pdf->Cell(24, 7, pdf_utf8_to_iso($pctControles), 1, 0, 'C');
-        $pdf->Cell(20, 7, pdf_utf8_to_iso($media), 1, 0, 'C');
-        $pdf->Cell(20, 7, pdf_utf8_to_iso($calificacion), 1, 1, 'C');
+        $pdf->Cell(90, $rowH, pdf_utf8_to_iso($nombre_completo), 1, 0, 'L');
+        $pdf->Cell(12, $rowH, pdf_utf8_to_iso($e1), 1, 0, 'C');
+        $pdf->Cell(12, $rowH, pdf_utf8_to_iso($e2), 1, 0, 'C');
+        $pdf->Cell(12, $rowH, pdf_utf8_to_iso($e3), 1, 0, 'C');
+        $pdf->Cell(24, $rowH, pdf_utf8_to_iso($pctControles), 1, 0, 'C');
+        $pdf->Cell(20, $rowH, pdf_utf8_to_iso($media), 1, 0, 'C');
+        $pdf->Cell(20, $rowH, pdf_utf8_to_iso($calificacion), 1, 1, 'C');
     }
 }
 
-$pdf->Ln(15);
+$pdf->Ln(8);
+
+// Evitar que el bloque de firmas se parta entre dos páginas
+if ($pdf->GetY() + 38 > 287) {
+    $pdf->AddPage();
+}
 
 // Firmas
 $pdf->SetFont('Arial', '', 10);
@@ -228,13 +265,8 @@ $pdf->Cell(95, 6, 'El formador:', 0, 1, 'L');
 $y = $pdf->GetY();
 
 if (file_exists('img/firma_mars.png')) {
-    $pdf->Image('img/firma_mars.png', 10, $y + 5, 50);
-} else {
-    // Spacer if image doesn't exist
+    $pdf->Image('img/firma_mars.png', 10, $y + 2, 44);
 }
-
-$pdf->SetY($y + 35);
-$pdf->SetX(105);
 
 $tutor_nombre = pdf_utf8_to_iso(trim($grupo['tutor_nombre'] . ' ' . $grupo['tutor_apellidos']));
 if (empty(trim($tutor_nombre))) $tutor_nombre = '______________________________';
@@ -242,9 +274,10 @@ if (empty(trim($tutor_nombre))) $tutor_nombre = '______________________________'
 $tutor_dni = pdf_utf8_to_iso(trim($grupo['tutor_dni'] ?? ''));
 if (empty(trim($tutor_dni))) $tutor_dni = '_________________';
 
-$pdf->Cell(95, 6, $tutor_nombre, 0, 1, 'L');
+$pdf->SetXY(105, $y + 22);
+$pdf->Cell(95, 5, $tutor_nombre, 0, 1, 'L');
 $pdf->SetX(105);
-$pdf->Cell(95, 6, 'NIF: ' . $tutor_dni, 0, 1, 'L');
+$pdf->Cell(95, 5, 'NIF: ' . $tutor_dni, 0, 1, 'L');
 
 // Output
 $filename = "Acta_Evaluacion_Final_Accion_" . $grupo['num_accion'] . "_Grupo_" . $grupo['numero_grupo'] . ".pdf";

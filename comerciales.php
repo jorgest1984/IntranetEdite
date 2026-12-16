@@ -79,6 +79,38 @@ if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL
                         <div class="tile-title">Contactos</div>
                     </a>
 
+                    <!-- Tarjeta REGISTRAR NUEVO ALUMNO -->
+                    <a href="alumnos.php?tab=nuevo" class="tile tile-blue">
+                        <div class="tile-icon">
+                            <svg viewBox="0 0 24 24"><path d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm-9-2V7H4v3H1v2h3v3h2v-3h3v-2H6zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
+                        </div>
+                        <div class="tile-title">Registrar Nuevo Alumno</div>
+                    </a>
+
+                    <!-- Tarjeta INSCRIPCIONES -->
+                    <a href="inscripciones.php" class="tile tile-blue">
+                        <div class="tile-icon">
+                            <svg viewBox="0 0 24 24"><path d="M14.4 6L14 4H5v17h2v-7h5.6l.4 2h7V6h-5.6z"/></svg>
+                        </div>
+                        <div class="tile-title">Inscripciones</div>
+                    </a>
+
+                    <!-- Tarjeta BUSCADOR GLOBAL -->
+                    <a href="buscador_global.php" class="tile tile-blue">
+                        <div class="tile-icon">
+                            <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+                        </div>
+                        <div class="tile-title">Buscador Global</div>
+                    </a>
+
+                    <!-- Tarjeta MANUALES DE USUARIO -->
+                    <a href="manuales.php" class="tile tile-blue">
+                        <div class="tile-icon">
+                            <svg viewBox="0 0 24 24"><path d="M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 4h5v8l-2.5-1.5L6 12V4z"/></svg>
+                        </div>
+                        <div class="tile-title">Manuales de Usuario</div>
+                    </a>
+
                 </div>
             </div>
 

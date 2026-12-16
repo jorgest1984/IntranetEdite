@@ -39,8 +39,10 @@ if (!empty($term)) {
         $grpCode = $pMatches[2] ?? null;
     }
 
-    $limit = 10;
+    $limit = 20;
     $searchLike = "%$termSearch%";
+    $cleanTerm = preg_replace('/[\s\-\.]+/', '', $termSearch);
+    $cleanLike = "%$cleanTerm%";
 
     // Determinar qué buscar según etiquetas o selección manual
     $searchIn = (!empty($areas)) ? $areas : ['alumnos', 'empresas', 'contactos', 'usuarios', 'cursos', 'grupos'];
@@ -63,11 +65,31 @@ if (!empty($term)) {
 
     // --- BÚSQUEDA ALUMNOS ---
     if (in_array('alumnos', $searchIn)) {
-        $sql = "SELECT id, nombre, primer_apellido, segundo_apellido, dni, email, telefono, localidad, provincia 
+        $sql = "SELECT id, nombre, primer_apellido, segundo_apellido, dni, email, email_personal, telefono, telefono_empresa, localidad, provincia 
                 FROM alumnos 
-                WHERE (nombre LIKE ? OR primer_apellido LIKE ? OR segundo_apellido LIKE ? OR dni LIKE ? OR telefono LIKE ? OR email LIKE ?)";
-        $params = [$searchLike, $searchLike, $searchLike, $searchLike, $searchLike, $searchLike];
-        $sql .= " LIMIT $limit";
+                WHERE (
+                    nombre LIKE ?
+                    OR primer_apellido LIKE ?
+                    OR segundo_apellido LIKE ?
+                    OR CONCAT(COALESCE(nombre,''), ' ', COALESCE(primer_apellido,''), ' ', COALESCE(segundo_apellido,'')) LIKE ?
+                    OR CONCAT(COALESCE(primer_apellido,''), ' ', COALESCE(segundo_apellido,''), ' ', COALESCE(nombre,'')) LIKE ?
+                    OR REPLACE(REPLACE(REPLACE(COALESCE(dni,''), ' ', ''), '-', ''), '.', '') LIKE ?
+                    OR REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(telefono,''), ' ', ''), '-', ''), '.', ''), '+34', '') LIKE ?
+                    OR REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(telefono_empresa,''), ' ', ''), '-', ''), '.', ''), '+34', '') LIKE ?
+                    OR email LIKE ?
+                    OR COALESCE(email_personal, '') LIKE ?
+                    OR COALESCE(email_2, '') LIKE ?
+                    OR REPLACE(REPLACE(REPLACE(COALESCE(empresa_cif,''), ' ', ''), '-', ''), '.', '') LIKE ?
+                    OR COALESCE(empresa_razon_social, '') LIKE ?
+                )";
+        $cleanPhoneTerm = preg_replace('/^\+?34/', '', $cleanTerm);
+        $cleanPhoneLike = '%' . ($cleanPhoneTerm !== '' ? $cleanPhoneTerm : $cleanTerm) . '%';
+        $params = [
+            $searchLike, $searchLike, $searchLike, $searchLike, $searchLike,
+            $cleanLike, $cleanPhoneLike, $cleanPhoneLike,
+            $searchLike, $searchLike, $searchLike, $cleanLike, $searchLike
+        ];
+        $sql .= " ORDER BY id DESC LIMIT $limit";
         $results['alumnos'] = $pdo->prepare($sql);
         $results['alumnos']->execute($params);
         $results['alumnos'] = $results['alumnos']->fetchAll();
@@ -77,9 +99,14 @@ if (!empty($term)) {
     if (in_array('empresas', $searchIn)) {
         $sql = "SELECT id, nombre, cif, email, telefono, localidad, provincia 
                 FROM empresas 
-                WHERE (nombre LIKE ? OR cif LIKE ? OR telefono LIKE ? OR email LIKE ?)";
-        $params = [$searchLike, $searchLike, $searchLike, $searchLike];
-        $sql .= " LIMIT $limit";
+                WHERE (
+                    nombre LIKE ?
+                    OR REPLACE(REPLACE(REPLACE(COALESCE(cif,''), ' ', ''), '-', ''), '.', '') LIKE ?
+                    OR REPLACE(REPLACE(REPLACE(COALESCE(telefono,''), ' ', ''), '-', ''), '.', '') LIKE ?
+                    OR email LIKE ?
+                )";
+        $params = [$searchLike, $cleanLike, $cleanLike, $searchLike];
+        $sql .= " ORDER BY id DESC LIMIT $limit";
         $results['empresas'] = $pdo->prepare($sql);
         $results['empresas']->execute($params);
         $results['empresas'] = $results['empresas']->fetchAll();
@@ -224,7 +251,7 @@ $allAreas = [
                                 <span class="input-icon">
                                     <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 21l-4.35-4.35M19 11a8 8 0 11-16 0 8 8 0 0116 0z" stroke-linecap="round" stroke-linejoin="round"></path></svg>
                                 </span>
-                                <input type="text" name="term" class="search-input" value="<?= htmlspecialchars($term) ?>" placeholder="Nombre, NIF, #a alumnos, #c cursos, A31-G1..." autofocus>
+                                <input type="text" name="term" class="search-input" value="<?= htmlspecialchars($term) ?>" placeholder="Teléfono, nombre, apellidos, NIF, email, empresa..." autofocus>
                             </div>
                         </div>
 
@@ -275,8 +302,10 @@ $allAreas = [
                                                 break;
                                             case 'alumnos':
                                                 $url = "ficha_alumno.php?id=" . $row['id'];
-                                                $main = $row['nombre'] . ' ' . $row['primer_apellido'];
-                                                $sub = $row['dni'] . ' · ' . ($row['telefono'] ?: $row['email']);
+                                                $main = trim($row['nombre'] . ' ' . $row['primer_apellido'] . ' ' . ($row['segundo_apellido'] ?? ''));
+                                                $telMostrar = $row['telefono'] ?: ($row['telefono_empresa'] ?: '');
+                                                $subParts = array_filter([$row['dni'], $telMostrar, $row['email'] ?: ($row['email_personal'] ?? '')]);
+                                                $sub = implode(' · ', $subParts);
                                                 break;
                                             case 'empresas':
                                                 $url = "ficha_empresa.php?id=" . $row['id'];

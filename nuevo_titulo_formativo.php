@@ -1,6 +1,7 @@
 <?php
 // nuevo_titulo_formativo.php
-require_once 'includes/auth.php'; // Verifica login y permisos
+require_once 'includes/auth.php';
+require_permission([ROLE_ADMIN, ROLE_COORD]); // Verifica login y permisos
 ?>
 <!DOCTYPE html>
 <html lang="es">
