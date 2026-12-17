@@ -41,6 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
             $error = "El código y el nombre son obligatorios.";
         } else {
             try {
+                try { $pdo->exec("ALTER TABLE convocatorias MODIFY COLUMN tipo VARCHAR(60) DEFAULT NULL"); } catch (Throwable $eCol) {}
                 $stmt = $pdo->prepare("INSERT INTO convocatorias (codigo_expediente, nombre, tipo, organismo, presupuesto, estado, abreviatura, anio, fecha_inicio_prevista, fecha_fin_prevista, ambito, solicitante, url, url_aula_virtual, activa, descripcion, requisitos) VALUES (?, ?, ?, ?, ?, 'Borrador', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
                 $stmt->execute([$codigo, $nombre, $tipo, $organismo, $presupuesto, $abreviatura, $anio, $fecha_inicio, $fecha_fin, $ambito, $solicitante, $url, $url_aula_virtual, $activa, $descripcion, $requisitos]);
                 $success = "Convocatoria creada correctamente.";
@@ -463,6 +464,7 @@ $total_alumnos = array_sum(array_column($list, 'total_alumnos'));
                     <select name="tipo" class="form-control">
                         <option value="SEPE_DESEMPLEADOS">SEPE - Desempleados</option>
                         <option value="FUNDAE_OCUPADOS">FUNDAE - Ocupados</option>
+                        <option value="JUNTA_ANDALUCIA">Junta de Andalucía</option>
                         <option value="PRIVADA">Privada</option>
                     </select>
                 </div>
@@ -481,6 +483,8 @@ $total_alumnos = array_sum(array_column($list, 'total_alumnos'));
                     <option value="">Todos los tipos</option>
                     <option value="SEPE_DESEMPLEADOS" <?= $tipoFilter=='SEPE_DESEMPLEADOS'?'selected':'' ?>>SEPE</option>
                     <option value="FUNDAE_OCUPADOS" <?= $tipoFilter=='FUNDAE_OCUPADOS'?'selected':'' ?>>FUNDAE</option>
+                    <option value="JUNTA_ANDALUCIA" <?= $tipoFilter=='JUNTA_ANDALUCIA'?'selected':'' ?>>Junta de Andalucía</option>
+                    <option value="PRIVADA" <?= $tipoFilter=='PRIVADA'?'selected':'' ?>>Privada</option>
                 </select>
             </div>
             <button type="submit" class="btn btn-primary" style="height: auto;">Filtrar</button>
@@ -507,7 +511,7 @@ $total_alumnos = array_sum(array_column($list, 'total_alumnos'));
                         <div style="font-size: 0.7rem; color: #94a3b8;">Creada el <?= date('d/m/Y', strtotime($c['creado_en'])) ?></div>
                     </td>
                     <td data-label="Tipo / Organismo">
-                        <div style="font-weight: 600; font-size: 0.8rem;"><?= str_replace('_', ' ', $c['tipo']) ?></div>
+                        <div style="font-weight: 600; font-size: 0.8rem;"><?= htmlspecialchars($c['tipo'] === 'JUNTA_ANDALUCIA' ? 'Junta de Andalucía' : str_replace('_', ' ', (string)$c['tipo'])) ?></div>
                         <div style="font-size: 0.7rem; color: #94a3b8;"><?= htmlspecialchars($c['organismo'] ?? '---') ?></div>
                     </td>
                     <td data-label="Grupos" style="text-align: center; font-weight: 700;"><?= $c['total_grupos'] ?></td>
