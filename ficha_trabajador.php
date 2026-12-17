@@ -1190,16 +1190,21 @@ $tareas = $stmt_tareas->fetchAll();
                             <label>Domicilio:</label>
                             <input type="text" name="nombre_via" value="<?= htmlspecialchars($prof['nombre_via'] ?? '') ?>">
                         </div>
+                            </div>
+                        </div>
+                    </div>
 
+                    <!-- Bloque Inferior a Ancho Completo (debajo de la foto) -->
+                    <div class="form-premium-grid" style="margin-top: 1.25rem;">
                         <div class="form-group" style="grid-column: span 2;">
                             <label>CP:</label>
                             <input type="text" name="cp_trabajador" value="<?= htmlspecialchars($prof['cp_trabajador'] ?? '') ?>">
                         </div>
-                        <div class="form-group" style="grid-column: span 4;">
+                        <div class="form-group" style="grid-column: span 5;">
                             <label>Localidad:</label>
                             <input type="text" name="localidad_trabajador" value="<?= htmlspecialchars($prof['localidad_trabajador'] ?? '') ?>">
                         </div>
-                        <div class="form-group" style="grid-column: span 6;">
+                        <div class="form-group" style="grid-column: span 5;">
                             <label>Provincia:</label>
                             <select name="provincia_trabajador">
                                 <option value="<?= htmlspecialchars($prof['provincia_trabajador'] ?? '') ?>"><?= htmlspecialchars($prof['provincia_trabajador'] ?? 'Seleccionar...') ?></option>
@@ -1216,9 +1221,20 @@ $tareas = $stmt_tareas->fetchAll();
                             <label>Teléfono:</label>
                             <input type="text" name="telefono" value="<?= htmlspecialchars($prof['telefono'] ?? '') ?>">
                         </div>
-                        <div class="form-group" style="grid-column: span 9;">
+                        <div class="form-group" style="grid-column: span 3;">
                             <label>Teléfono empresa:</label>
-                            <input type="text" name="telefono_empresa" value="<?= htmlspecialchars($prof['telefono_empresa'] ?? '') ?>" style="max-width: 200px;">
+                            <input type="text" name="telefono_empresa" value="<?= htmlspecialchars($prof['telefono_empresa'] ?? '') ?>">
+                        </div>
+                        <div class="form-group" style="grid-column: span 6;">
+                            <label>Centro de trabajo asignado:</label>
+                            <select name="centro_id">
+                                <option value="">--- Sin centro asignado ---</option>
+                                <?php foreach ($centros_list as $c): ?>
+                                    <option value="<?= $c['id'] ?>" <?= ($trabajador['centro_id'] ?? '') == $c['id'] ? 'selected' : '' ?>>
+                                        <?= htmlspecialchars($c['nombre']) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
                         </div>
 
                         <div class="form-group" style="grid-column: span 6;">
@@ -1241,17 +1257,6 @@ $tareas = $stmt_tareas->fetchAll();
                                 </button>
                             </div>
                         </div>
-                        <div class="form-group" style="grid-column: span 6;">
-                            <label>Centro de trabajo asignado:</label>
-                            <select name="centro_id">
-                                <option value="">--- Sin centro asignado ---</option>
-                                <?php foreach ($centros_list as $c): ?>
-                                    <option value="<?= $c['id'] ?>" <?= ($trabajador['centro_id'] ?? '') == $c['id'] ? 'selected' : '' ?>>
-                                        <?= htmlspecialchars($c['nombre']) ?>
-                                    </option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
 
                         <div class="form-group" style="grid-column: span 3;">
                             <label>Sexo:</label>
@@ -1261,12 +1266,11 @@ $tareas = $stmt_tareas->fetchAll();
                                 <option value="Otro" <?= ($prof['sexo'] ?? '') == 'Otro' ? 'selected' : '' ?>>Otro</option>
                             </select>
                         </div>
-
                         <div class="form-group" style="grid-column: span 4;">
                             <label>Activo hasta:</label>
                             <input type="date" name="activo_hasta" value="<?= htmlspecialchars($prof['activo_hasta'] ?? '') ?>">
                         </div>
-                        <div class="form-group" style="grid-column: span 8;">
+                        <div class="form-group" style="grid-column: span 5;">
                             <label>Nuestro:</label>
                             <div class="radio-group-premium">
                                 <label class="radio-item"><input type="radio" name="nuestro" value="SI" <?= ($prof['nuestro'] ?? 0) ? 'checked' : '' ?>> Sí</label>
@@ -1274,13 +1278,11 @@ $tareas = $stmt_tareas->fetchAll();
                             </div>
                         </div>
 
-                        <div class="observations-box">
+                        <div class="observations-box" style="grid-column: span 12;">
                             <label>Observaciones:</label>
                             <textarea name="observaciones_personales"><?= htmlspecialchars($prof['observaciones_personales'] ?? '') ?></textarea>
                         </div>
                     </div>
-                </div>
-            </div>
 
             <div style="text-align: center; margin-top: 1rem;">
                 <button type="submit" class="btn-actualizar">Actualizar Datos</button>
