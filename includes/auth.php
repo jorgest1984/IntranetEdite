@@ -74,6 +74,33 @@ if (empty($moodle_bypass_auth) && !empty($_SESSION['user_id']) && empty($_SESSIO
     }
 }
 
+// Protección CSRF global para todas las peticiones POST/PUT/DELETE autenticadas (ISO/IEC 27001:2022 - A.8.28)
+if (empty($moodle_bypass_auth) && !empty($_SESSION['user_id'])) {
+    require_once __DIR__ . '/CsrfHelper.php';
+    CsrfHelper::enforce($pdo ?? null);
+
+    // Exigencia opcional de 2FA (TOTP) para roles privilegiados (ISO/IEC 27001:2022 - A.8.5)
+    // Activar poniendo ISO_ENFORCE_2FA_PRIVILEGED=1 en .env cuando los admins hayan configurado mi_seguridad.php
+    if (function_exists('efp_env') && efp_env('ISO_ENFORCE_2FA_PRIVILEGED', '0') === '1') {
+        $currScript = basename($_SERVER['SCRIPT_NAME'] ?? '');
+        $allowed2faSetup = ['mi_seguridad.php', 'logout.php', 'index.php'];
+        if (in_array((int)($_SESSION['rol_id'] ?? 0), [ROLE_ADMIN, ROLE_COORD], true) && !in_array($currScript, $allowed2faSetup, true) && isset($pdo)) {
+            if (empty($_SESSION['_totp_verified_active'])) {
+                try {
+                    $st2faEnf = $pdo->prepare("SELECT totp_enabled FROM usuarios WHERE id = ? LIMIT 1");
+                    $st2faEnf->execute([(int)$_SESSION['user_id']]);
+                    if ((int)$st2faEnf->fetchColumn() === 1) {
+                        $_SESSION['_totp_verified_active'] = true;
+                    } else {
+                        header("Location: mi_seguridad.php?enforce_2fa=1");
+                        exit();
+                    }
+                } catch (Throwable $e) {}
+            }
+        }
+    }
+}
+
 // Variables de sesión disponibles:
 // $_SESSION['user_id']
 // $_SESSION['username']

@@ -1,0 +1,47 @@
+# ==============================================================================
+# .htaccess - Endurecimiento de Seguridad ISO/IEC 27001:2022 (IntranetEdite)
+# ==============================================================================
+
+Options -Indexes -MultiViews
+ServerSignature Off
+
+# 1. Forzar HTTPS en producción y preproducción (A.8.24)
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
+    RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:[0-9]+)?$ [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # 2. Bloquear acceso directo a directorios internos y de control de versiones (A.8.9 / A.8.20)
+    RewriteRule ^(\.git|\.vscode|\.idea|includes|docs|scratch|vendor|node_modules)(/|$) - [F,L,NC]
+
+    # 3. Bloquear acceso HTTP directo a documentos privados de alumnos y trabajadores (A.5.15 / A.8.3 / RGPD)
+    # Todos los documentos se descargan a través de descargar_documento.php (con autenticación, RBAC y audit_log)
+    RewriteRule ^uploads/(alumnos|trabajadores|documentos|post_debug\.txt)(/|$) - [F,L,NC]
+
+    # 4. Bloquear ejecución de cualquier script dentro de uploads/ (A.8.28)
+    RewriteRule ^uploads/.*\.(php|phtml|php3|php4|php5|php7|php8|phar|cgi|pl|py|sh|exe|jsp|asp|aspx)$ - [F,L,NC]
+</IfModule>
+
+# 5. Bloquear archivos sensibles de configuración, logs, backups y esquemas SQL (A.8.9 / A.8.12)
+<FilesMatch "(^\.env|^\.ht|\.(sql|log|bak|old|orig|swp|ini|sh|dist|example|md|json|lock|xml~)$|composer\.(json|lock)|package(-lock)?\.json)">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# 6. Cabeceras HTTP de seguridad a nivel servidor (respaldo de includes/config.php - A.8.20 / A.8.24)
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "geolocation=(), camera=(), microphone=(), payment=()"
+    Header always unset X-Powered-By
+    Header unset Server
+</IfModule>

@@ -6,7 +6,7 @@ require_once 'includes/config.php';
 global $moodle_bypass_auth;
 $moodle_bypass_auth = true;
 
-$secret = "EfpMoodleSecret2026!#";
+$secret = efp_env('MOODLE_PDF_HMAC_SECRET', 'EfpMoodleSecret2026!#');
 
 $token = $_GET['token'] ?? '';
 $moodle_course_id = (int)($_GET['courseid'] ?? 0);

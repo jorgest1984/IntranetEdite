@@ -43,6 +43,47 @@ $logs = $stmt->fetchAll();
 
 // Obtener lista de usuarios para el filtro
 $usuarios = $pdo->query("SELECT id, username FROM usuarios ORDER BY username ASC")->fetchAll();
+
+// Verificación criptográfica de integridad de cadena SHA-256 (ISO/IEC 27001:2022 - A.8.15)
+$integrityReport = null;
+if (isset($_GET['verify_integrity'])) {
+    try {
+        $hasCol = $pdo->query("SHOW COLUMNS FROM audit_log LIKE 'integrity_hash'")->fetch();
+        if ($hasCol) {
+            $rowsChain = $pdo->query("SELECT id, usuario_id, accion, entidad, entidad_id, datos_antiguos, datos_nuevos, ip_address, prev_hash, integrity_hash FROM audit_log WHERE integrity_hash IS NOT NULL ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
+            $checked = 0;
+            $brokenIds = [];
+            $expectedPrev = 'GENESIS';
+            foreach ($rowsChain as $r) {
+                $checked++;
+                $payload = implode('|', [
+                    (string)$r['prev_hash'],
+                    (string)$r['usuario_id'],
+                    (string)$r['accion'],
+                    (string)$r['entidad'],
+                    (string)$r['entidad_id'],
+                    (string)$r['datos_antiguos'],
+                    (string)$r['datos_nuevos'],
+                    (string)$r['ip_address']
+                ]);
+                $recalc = hash('sha256', $payload);
+                if (!hash_equals($recalc, (string)$r['integrity_hash']) || ($checked > 1 && (string)$r['prev_hash'] !== $expectedPrev)) {
+                    $brokenIds[] = (int)$r['id'];
+                }
+                $expectedPrev = (string)$r['integrity_hash'];
+            }
+            $integrityReport = [
+                'ok' => empty($brokenIds),
+                'checked' => $checked,
+                'broken' => $brokenIds
+            ];
+        } else {
+            $integrityReport = ['ok' => true, 'checked' => 0, 'broken' => [], 'note' => 'La cadena criptográfica se inicializará automáticamente con el próximo evento registrado.'];
+        }
+    } catch (Throwable $e) {
+        $integrityReport = ['ok' => false, 'checked' => 0, 'broken' => [], 'note' => 'No se pudo completar la verificación.'];
+    }
+}
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -139,9 +180,22 @@ $usuarios = $pdo->query("SELECT id, username FROM usuarios ORDER BY username ASC
             </div>
         </header>
 
-        <div class="iso-notice">
-            <strong>Protección de Registros (ISO 27001 - A.8.15):</strong> Este registro es de solo lectura y no puede ser modificado ni eliminado desde el panel. Registra fallos de autenticación, accesos a datos sensibles y cambios de configuración.
+        <div class="iso-notice" style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;">
+            <div>
+                <strong>Protección de Registros (ISO/IEC 27001:2022 - A.8.15):</strong> Este registro es de solo lectura, incorpora cadena criptográfica SHA-256 anti-manipulación y registra autenticaciones, descargas de documentos y cambios de configuración.
+            </div>
+            <a href="auditoria.php?verify_integrity=1" class="btn btn-primary" style="white-space: nowrap; text-decoration: none;">Verificar Integridad SHA-256</a>
         </div>
+
+        <?php if ($integrityReport !== null): ?>
+            <div style="padding: 1rem 1.25rem; border-radius: 10px; margin-bottom: 1.5rem; font-weight: 600; <?= $integrityReport['ok'] ? 'background:#ecfdf5; border:1px solid #a7f3d0; color:#065f46;' : 'background:#fef2f2; border:1px solid #fecaca; color:#991b1b;' ?>">
+                <?php if ($integrityReport['ok']): ?>
+                    ✓ Integridad verificada correctamente (<?= (int)$integrityReport['checked'] ?> registros encadenados sin alteraciones).<?= !empty($integrityReport['note']) ? ' ' . htmlspecialchars($integrityReport['note']) : '' ?>
+                <?php else: ?>
+                    ✗ Alerta de integridad: se detectaron discrepancias en los IDs: <?= htmlspecialchars(implode(', ', $integrityReport['broken'])) ?>.
+                <?php endif; ?>
+            </div>
+        <?php endif; ?>
 
         <div class="filter-card">
             <form method="GET" class="filter-form">

@@ -31,23 +31,19 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_FILES['archivo'])) {
         die("Error: El alumno con ID $alumno_id no existe en la base de datos.");
     }
     
+    require_once 'includes/UploadHelper.php';
     $file = $_FILES['archivo'];
-    if ($file['error'] !== UPLOAD_ERR_OK) {
-        die("Error en la subida del archivo: Code " . $file['error']);
-    }
-
-    $extCheck = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-    $allowedDocExts = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'doc', 'docx', 'xls', 'xlsx', 'odt', 'ods', 'txt', 'zip'];
-    if (!in_array($extCheck, $allowedDocExts, true)) {
+    $val = UploadHelper::validate($file);
+    if (!$val['ok']) {
         http_response_code(400);
-        die("Error: Tipo de archivo no permitido por seguridad (.$extCheck).");
+        die("Error de seguridad en la subida: " . htmlspecialchars($val['error']));
     }
 
-    $filename = time() . '_' . preg_replace('/[^a-zA-Z0-9._-]/', '_', basename($file['name']));
+    $filename = UploadHelper::safeFilename($val['ext'], 'alu' . $alumno_id);
     $upload_dir = 'uploads/alumnos/' . $alumno_id . '/';
     
     if (!is_dir($upload_dir)) {
-        mkdir($upload_dir, 0777, true);
+        mkdir($upload_dir, 0750, true);
     }
     
     $target_path = $upload_dir . $filename;

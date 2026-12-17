@@ -342,7 +342,6 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['a
 
 // Acción: Actualizar Datos Personales
 if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action']) && $_POST['action'] == 'update_personales') {
-    @file_put_contents(__DIR__ . '/uploads/post_debug.txt', print_r($_POST, true));
     try {
         if (isset($_POST['empresa_actual_txt']) && !isset($_POST['entidad_trabaja'])) {
             $_POST['entidad_trabaja'] = $_POST['empresa_actual_txt'];
@@ -2043,7 +2042,7 @@ if ($can_manage_llamadas) {
                                                     <td style="color: var(--text-muted); font-weight: 500;"><?= htmlspecialchars($doc['username']) ?></td>
                                                     <td style="text-align: center;">
                                                         <div style="display: flex; gap: 5px; justify-content: center; flex-wrap: wrap;">
-                                                            <a href="<?= htmlspecialchars($doc['ruta_archivo']) ?>" target="_blank" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; text-decoration: none; background: rgba(30,64,175,0.06); color: var(--primary-color); border: 1px solid rgba(30,64,175,0.18); white-space: nowrap;" title="Descargar archivo">
+                                                            <a href="descargar_documento.php?id=<?= (int)$doc['id'] ?>&inline=1" target="_blank" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; text-decoration: none; background: rgba(30,64,175,0.06); color: var(--primary-color); border: 1px solid rgba(30,64,175,0.18); white-space: nowrap;" title="Descargar archivo">
                                                                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                                                 Descargar
                                                             </a>
@@ -2124,7 +2123,7 @@ if ($can_manage_llamadas) {
                                                                 <td style="color: var(--text-muted); font-weight: 500;"><?= htmlspecialchars($doc['username']) ?></td>
                                                                 <td style="text-align: center;">
                                                                      <div style="display: flex; gap: 5px; justify-content: center; flex-wrap: wrap;">
-                                                                         <a href="<?= htmlspecialchars($doc['ruta_archivo']) ?>" target="_blank" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; text-decoration: none; background: rgba(30,64,175,0.06); color: var(--primary-color); border: 1px solid rgba(30,64,175,0.18); white-space: nowrap;" title="Descargar archivo">
+                                                                         <a href="descargar_documento.php?id=<?= (int)$doc['id'] ?>&inline=1" target="_blank" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; text-decoration: none; background: rgba(30,64,175,0.06); color: var(--primary-color); border: 1px solid rgba(30,64,175,0.18); white-space: nowrap;" title="Descargar archivo">
                                                                              <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                                                              Descargar
                                                                          </a>
@@ -2193,7 +2192,7 @@ if ($can_manage_llamadas) {
                                                     <td style="color: var(--text-muted);"><?= htmlspecialchars($doc['username']) ?></td>
                                                     <td style="text-align: center;">
                                                          <div style="display: flex; gap: 5px; justify-content: center; flex-wrap: wrap;">
-                                                             <a href="<?= htmlspecialchars($doc['ruta_archivo']) ?>" target="_blank" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; text-decoration: none; background: rgba(71,85,105,0.06); color: #475569; border: 1px solid rgba(71,85,105,0.18); white-space: nowrap;" title="Descargar archivo">
+                                                             <a href="descargar_documento.php?id=<?= (int)$doc['id'] ?>&inline=1" target="_blank" style="padding: 5px 9px; font-size: 0.72rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; text-decoration: none; background: rgba(71,85,105,0.06); color: #475569; border: 1px solid rgba(71,85,105,0.18); white-space: nowrap;" title="Descargar archivo">
                                                                  <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                                                  Descargar
                                                              </a>

@@ -495,4 +495,51 @@ function toggleSidebar() {
         updateToggleUI(theme);
     });
 })();
+
+// Protección CSRF global transparente (ISO/IEC 27001:2022 - A.8.28)
+(function() {
+    const csrfToken = <?= json_encode($_SESSION['csrf_token'] ?? '') ?>;
+    if (!csrfToken) return;
+
+    function injectIntoForm(form) {
+        if (!form || !form.method || form.method.toUpperCase() !== 'POST') return;
+        if (!form.querySelector('input[name="csrf_token"]')) {
+            const inp = document.createElement('input');
+            inp.type = 'hidden';
+            inp.name = 'csrf_token';
+            inp.value = csrfToken;
+            form.appendChild(inp);
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+        document.querySelectorAll('form').forEach(injectIntoForm);
+    });
+    document.addEventListener('submit', function(e) {
+        injectIntoForm(e.target);
+    }, true);
+
+    if (window.fetch) {
+        const origFetch = window.fetch;
+        window.fetch = function(input, init) {
+            init = init || {};
+            const method = (init.method || 'GET').toUpperCase();
+            if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(method)) {
+                const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                const isSameOrigin = !/^https?:\/\//i.test(urlStr) || urlStr.startsWith(window.location.origin);
+                if (isSameOrigin) {
+                    if (init.headers instanceof Headers) {
+                        if (!init.headers.has('X-CSRF-Token')) init.headers.set('X-CSRF-Token', csrfToken);
+                    } else {
+                        init.headers = Object.assign({}, init.headers || {});
+                        if (!init.headers['X-CSRF-Token'] && !init.headers['x-csrf-token']) {
+                            init.headers['X-CSRF-Token'] = csrfToken;
+                        }
+                    }
+                }
+            }
+            return origFetch.call(this, input, init);
+        };
+    }
+})();
 </script>
