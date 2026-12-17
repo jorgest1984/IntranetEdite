@@ -1591,6 +1591,28 @@ $ccaa = [
             el.classList.add('auto-calculated-flash');
         }
 
+        // Festivos de calendario_dias + sesiones programadas del grupo para cálculo preciso FUNDAE (25% / 50%)
+        <?php
+            require_once 'includes/FechaHitoHelper.php';
+            $festivosHitoJs = array_keys(FechaHitoHelper::getFestivosSet($pdo, [date('Y') - 1, date('Y'), date('Y') + 1, date('Y') + 2]));
+            $sesionesHitoJs = [];
+            if (!empty($grupo['id'])) {
+                try {
+                    $stSesH = $pdo->prepare("SELECT fecha, SUM(COALESCE(NULLIF(duracion_minutos, 0), 60)) as mins FROM calendario_sesiones WHERE grupo_id = ? AND fecha IS NOT NULL GROUP BY fecha ORDER BY fecha ASC");
+                    $stSesH->execute([(int)$grupo['id']]);
+                    $sesionesHitoJs = $stSesH->fetchAll(PDO::FETCH_ASSOC);
+                } catch (Throwable $eSH) {}
+            }
+        ?>
+        const FESTIVOS_HITO_SET = new Set(<?= json_encode($festivosHitoJs) ?>);
+        const SESIONES_GRUPO_HITO = <?= json_encode($sesionesHitoJs) ?>;
+        const FESTIVOS_NACIONALES_FIJOS = new Set(['01-01', '01-06', '05-01', '08-15', '10-12', '11-01', '12-06', '12-08', '12-25']);
+
+        function esFestivoHito(isoDate) {
+            if (FESTIVOS_HITO_SET.has(isoDate)) return true;
+            return FESTIVOS_NACIONALES_FIJOS.has(isoDate.slice(5));
+        }
+
         window.recalcularFechasHito = function(manual = false) {
             const inputInicio = document.getElementById('fecha_inicio');
             const inputFin = document.getElementById('fecha_fin');
@@ -1623,18 +1645,51 @@ $ccaa = [
                 return;
             }
 
-            const diffMs = dFin.getTime() - dInicio.getTime();
-            const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
+            let iso25 = null;
+            let iso50 = null;
 
-            // 1. Fecha 25% (25% de la duración del curso)
-            const days25 = Math.round(diffDays * 0.25);
-            const d25 = new Date(dInicio.getTime());
-            d25.setDate(d25.getDate() + days25);
+            // Prioridad 1: Si existen sesiones reales programadas en calendario_sesiones dentro del rango, acumular minutos
+            const sesEnRango = (SESIONES_GRUPO_HITO || []).filter(s => s.fecha >= valInicio && s.fecha <= valFin);
+            if (sesEnRango.length > 0) {
+                const totalMins = sesEnRango.reduce((acc, s) => acc + (parseFloat(s.mins) || 60), 0);
+                if (totalMins > 0) {
+                    let acc = 0;
+                    for (const s of sesEnRango) {
+                        acc += (parseFloat(s.mins) || 60);
+                        if (!iso25 && acc >= totalMins * 0.25) iso25 = s.fecha;
+                        if (!iso50 && acc >= totalMins * 0.50) iso50 = s.fecha;
+                    }
+                }
+            }
 
-            // 2. Fecha 1/2 curso (mitad del curso / 50%)
-            const daysHalf = Math.round(diffDays * 0.50);
-            const dHalf = new Date(dInicio.getTime());
-            dHalf.setDate(dHalf.getDate() + daysHalf);
+            // Prioridad 2: Días lectivos (L-V o días marcados) excluyendo festivos nacionales y vacaciones de calendario_dias
+            if (!iso25 || !iso50) {
+                const lectivos = [];
+                const cursor = new Date(dInicio.getTime());
+                while (cursor.getTime() <= dFin.getTime()) {
+                    const dow = cursor.getDay(); // 0=Dom, 6=Sab
+                    const iso = formatDateISO(cursor);
+                    if (dow !== 0 && dow !== 6 && !esFestivoHito(iso)) {
+                        lectivos.push(iso);
+                    }
+                    cursor.setDate(cursor.getDate() + 1);
+                }
+
+                if (lectivos.length > 0) {
+                    const idx25 = Math.max(0, Math.min(lectivos.length - 1, Math.ceil(lectivos.length * 0.25) - 1));
+                    const idx50 = Math.max(0, Math.min(lectivos.length - 1, Math.ceil(lectivos.length * 0.50) - 1));
+                    if (!iso25) iso25 = lectivos[idx25];
+                    if (!iso50) iso50 = lectivos[idx50];
+                } else {
+                    const diffDays = Math.round((dFin.getTime() - dInicio.getTime()) / (1000 * 60 * 60 * 24));
+                    const d25Fallback = new Date(dInicio.getTime());
+                    d25Fallback.setDate(d25Fallback.getDate() + Math.round(diffDays * 0.25));
+                    const d50Fallback = new Date(dInicio.getTime());
+                    d50Fallback.setDate(d50Fallback.getDate() + Math.round(diffDays * 0.50));
+                    if (!iso25) iso25 = formatDateISO(d25Fallback);
+                    if (!iso50) iso50 = formatDateISO(d50Fallback);
+                }
+            }
 
             // 3. Fecha 7 días fin (Fecha fin - 7 días)
             const d7 = new Date(dFin.getTime());
@@ -1644,12 +1699,12 @@ $ccaa = [
             const d3 = new Date(dFin.getTime());
             d3.setDate(d3.getDate() - 3);
 
-            if (input25) {
-                input25.value = formatDateISO(d25);
+            if (input25 && iso25) {
+                input25.value = iso25;
                 flashElement(input25);
             }
-            if (inputMitad) {
-                inputMitad.value = formatDateISO(dHalf);
+            if (inputMitad && iso50) {
+                inputMitad.value = iso50;
                 flashElement(inputMitad);
             }
             if (input7Dias) {

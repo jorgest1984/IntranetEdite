@@ -2,6 +2,7 @@
 // programar_calendario.php — Planificación de Calendario estilo FUNDAE (Presencial + Teleformación en la misma pantalla)
 require_once 'includes/auth.php';
 require_once 'includes/MixtaHelper.php';
+require_once 'includes/FechaHitoHelper.php';
 
 if (!has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_ADMINISTRATIVO, ROLE_PRACTICAS])) {
     header("Location: home.php");
@@ -45,22 +46,45 @@ function cal_sync_group_summary($pdo, $grupo_id) {
     $stDays = $pdo->prepare("SELECT DISTINCT DAYOFWEEK(fecha) FROM calendario_sesiones WHERE grupo_id = ?");
     $stDays->execute([$grupo_id]);
     $dows = $stDays->fetchAll(PDO::FETCH_COLUMN);
-    $pdo->prepare("
-        UPDATE grupos
-        SET total_sesiones = ?,
-            dias_lunes = ?, dias_martes = ?, dias_miercoles = ?, dias_jueves = ?, dias_viernes = ?, dias_sabado = ?, dias_domingo = ?
-        WHERE id = ?
-    ")->execute([
-        $totalSes,
-        in_array(2, $dows) ? 1 : 0,
-        in_array(3, $dows) ? 1 : 0,
-        in_array(4, $dows) ? 1 : 0,
-        in_array(5, $dows) ? 1 : 0,
-        in_array(6, $dows) ? 1 : 0,
-        in_array(7, $dows) ? 1 : 0,
-        in_array(1, $dows) ? 1 : 0,
-        $grupo_id
-    ]);
+    $hitos = FechaHitoHelper::calcularHitos($pdo, (int)$grupo_id, null, null);
+    if (!empty($hitos['fecha_25']) && !empty($hitos['fecha_50'])) {
+        $pdo->prepare("
+            UPDATE grupos
+            SET total_sesiones = ?,
+                dias_lunes = ?, dias_martes = ?, dias_miercoles = ?, dias_jueves = ?, dias_viernes = ?, dias_sabado = ?, dias_domingo = ?,
+                fecha_25 = ?, fecha_1_2_curso = ?
+            WHERE id = ?
+        ")->execute([
+            $totalSes,
+            in_array(2, $dows) ? 1 : 0,
+            in_array(3, $dows) ? 1 : 0,
+            in_array(4, $dows) ? 1 : 0,
+            in_array(5, $dows) ? 1 : 0,
+            in_array(6, $dows) ? 1 : 0,
+            in_array(7, $dows) ? 1 : 0,
+            in_array(1, $dows) ? 1 : 0,
+            $hitos['fecha_25'],
+            $hitos['fecha_50'],
+            $grupo_id
+        ]);
+    } else {
+        $pdo->prepare("
+            UPDATE grupos
+            SET total_sesiones = ?,
+                dias_lunes = ?, dias_martes = ?, dias_miercoles = ?, dias_jueves = ?, dias_viernes = ?, dias_sabado = ?, dias_domingo = ?
+            WHERE id = ?
+        ")->execute([
+            $totalSes,
+            in_array(2, $dows) ? 1 : 0,
+            in_array(3, $dows) ? 1 : 0,
+            in_array(4, $dows) ? 1 : 0,
+            in_array(5, $dows) ? 1 : 0,
+            in_array(6, $dows) ? 1 : 0,
+            in_array(7, $dows) ? 1 : 0,
+            in_array(1, $dows) ? 1 : 0,
+            $grupo_id
+        ]);
+    }
 }
 
 // Cargar festivos/vacaciones existentes en calendario_dias

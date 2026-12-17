@@ -3,6 +3,7 @@
 require_once 'includes/auth.php';
 require_once 'includes/config.php';
 require_once 'includes/fpdf/fpdf.php';
+require_once 'includes/FechaHitoHelper.php';
 
 global $moodle_bypass_auth;
 if (empty($moodle_bypass_auth) && !has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_LECTURA, ROLE_TUTOR, ROLE_ADMINISTRATIVO, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS])) {
@@ -24,7 +25,7 @@ if ($preview_staff) {
     $stmtPrev = $pdo->prepare("
         SELECT 
             0 as id,
-            g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.fecha_25, 
+            g.id as grupo_id, g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.fecha_25, 
             g.horario_desde, g.horario_hasta, g.horario_info, g.horas_tutorias_programadas,
             af.num_accion, af.titulo as curso_titulo, af.objetivos, af.contenidos, af.modalidad,
             COALESCE(NULLIF(g.expediente, ''), conv.codigo_expediente) as codigo_expediente,
@@ -60,7 +61,7 @@ $query = "
     SELECT 
         a.id, a.nombre, a.primer_apellido, a.segundo_apellido, a.dni, a.email,
         a.plat_usuario, a.plat_clave,
-        g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.fecha_25, 
+        g.id as grupo_id, g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.fecha_25, 
         g.horario_desde, g.horario_hasta, g.horario_info, g.horas_tutorias_programadas,
         af.num_accion, af.titulo as curso_titulo, af.objetivos, af.contenidos, af.modalidad,
         COALESCE(NULLIF(g.expediente, ''), conv.codigo_expediente) as codigo_expediente,
@@ -111,7 +112,7 @@ if (!$exact_match && empty($alumnos) && $alumno_id > 0) {
         SELECT 
             a.id, a.nombre, a.primer_apellido, a.segundo_apellido, a.dni, a.email,
             a.plat_usuario, a.plat_clave,
-            g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.fecha_25, 
+            g.id as grupo_id, g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.fecha_25, 
             g.horario_desde, g.horario_hasta, g.horario_info, g.horas_tutorias_programadas,
             af.num_accion, af.titulo as curso_titulo, af.objetivos, af.contenidos, af.modalidad,
             COALESCE(NULLIF(g.expediente, ''), conv.codigo_expediente) as codigo_expediente,
@@ -140,7 +141,7 @@ if (!$exact_match && empty($alumnos) && $accion_id > 0) {
         SELECT 
             a.id, a.nombre, a.primer_apellido, a.segundo_apellido, a.dni, a.email,
             a.plat_usuario, a.plat_clave,
-            g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.fecha_25, 
+            g.id as grupo_id, g.numero_grupo, g.fecha_inicio, g.fecha_fin, g.fecha_25, 
             g.horario_desde, g.horario_hasta, g.horario_info, g.horas_tutorias_programadas,
             af.num_accion, af.titulo as curso_titulo, af.objetivos, af.contenidos, af.modalidad,
             COALESCE(NULLIF(g.expediente, ''), conv.codigo_expediente) as codigo_expediente,
@@ -239,7 +240,14 @@ foreach ($alumnos as $alumno) {
     $fecha_inicio = !empty($alumno['fecha_inicio']) ? date('d/m/Y', strtotime($alumno['fecha_inicio'])) : '---';
     $fecha_fin = !empty($alumno['fecha_fin']) ? date('d/m/Y', strtotime($alumno['fecha_fin'])) : '---';
     
-    $fecha_25 = !empty($alumno['fecha_25']) ? date('d \d\e F', strtotime($alumno['fecha_25'])) : '___ de ___';
+    $fecha_25_real = FechaHitoHelper::resolverFecha25Efectiva(
+        $pdo,
+        (int)($alumno['grupo_id'] ?? 0),
+        $alumno['fecha_inicio'] ?? null,
+        $alumno['fecha_fin'] ?? null,
+        $alumno['fecha_25'] ?? null
+    );
+    $fecha_25 = !empty($fecha_25_real) ? date('j \d\e F', strtotime($fecha_25_real)) : '___ de ___';
     $meses = ['January'=>'Enero', 'February'=>'Febrero', 'March'=>'Marzo', 'April'=>'Abril', 'May'=>'Mayo', 'June'=>'Junio', 'July'=>'Julio', 'August'=>'Agosto', 'September'=>'Septiembre', 'October'=>'Octubre', 'November'=>'Noviembre', 'December'=>'Diciembre'];
     $fecha_25 = strtr($fecha_25, $meses);
     
