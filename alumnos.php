@@ -707,7 +707,189 @@ $empresas = $pdo->query("SELECT id, nombre FROM empresas ORDER BY nombre ASC LIM
     </style>
 </head>
 <body>
-    
+    <div class="app-container">
+        <?php include 'includes/sidebar.php'; ?>
+        <main class="main-content">
+            <header class="page-header">
+                <div class="page-title">
+                    <?php if ($active_tab == 'listado'): ?>
+                        <h1>Gestión de Alumnos</h1>
+                        <p>Listado completo y matriculaciones en la intranet</p>
+                    <?php else: ?>
+                        <h1>Alta de Alumno</h1>
+                        <p>Inscripción en la intranet y sincronización automática con Moodle</p>
+                    <?php endif; ?>
+                </div>
+            </header>
+
+            <?php if ($error): ?>
+                <div class="alert alert-error" style="background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; padding: 12px 16px; border-radius: 10px; margin-bottom: 1rem; display: flex; align-items: center; gap: 10px; font-weight: 500;">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                    <span><?= htmlspecialchars($error) ?></span>
+                </div>
+            <?php endif; ?>
+
+            <?php if ($success): ?>
+                <div class="alert alert-success" style="background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; padding: 12px 16px; border-radius: 10px; margin-bottom: 1rem; display: flex; align-items: center; gap: 10px; font-weight: 500;">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+                    <span><?= htmlspecialchars($success) ?></span>
+                </div>
+            <?php endif; ?>
+
+            <?php if (isset($_GET['deleted'])): ?>
+                <div class="alert alert-success" style="background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; padding: 12px 16px; border-radius: 10px; margin-bottom: 1rem; display: flex; align-items: center; gap: 10px; font-weight: 500;">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+                    <span>Alumno eliminado correctamente y enviado a la Papelera.</span>
+                </div>
+            <?php endif; ?>
+
+            <!-- Cabecera de Pestañas -->
+            <nav class="tabs-header">
+                <button class="tab-btn <?= $active_tab == 'listado' ? 'active' : '' ?>" onclick="location.href='?tab=listado'">
+                    <svg viewBox="0 0 24 24" width="16" height="16" style="vertical-align: middle; margin-right: 6px; fill: currentColor;"><path d="M4 14h6v-6H4v6zm0 7h6v-6H4v6zm7 0h6v-6h-6v6zm0-14v6h6V7h-6z"/></svg>
+                    Listado de Alumnos
+                </button>
+                <?php if (has_permission([ROLE_ADMIN, ROLE_COORD, ROLE_TUTOR, ROLE_COMERCIAL, ROLE_JEFE_COMERCIAL, ROLE_PRACTICAS])): ?>
+                <button class="tab-btn <?= $active_tab == 'nuevo' ? 'active' : '' ?>" onclick="location.href='?tab=nuevo'">
+                    <svg viewBox="0 0 24 24" width="16" height="16" style="vertical-align: middle; margin-right: 6px; fill: currentColor;"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+                    Registrar Nuevo Alumno
+                </button>
+                <?php endif; ?>
+            </nav>
+
+            <?php if ($active_tab == 'listado'): ?>
+                <div class="tab-panel">
+                    <!-- Tarjetas de Estadísticas -->
+                    <div class="stats-grid">
+                        <div class="stat-card">
+                            <div class="stat-icon primary">
+                                <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
+                            </div>
+                            <div class="stat-info">
+                                <div class="stat-value"><?= number_format((int)$totalAlumnos) ?></div>
+                                <div class="stat-label">Total Alumnos Registrados</div>
+                            </div>
+                        </div>
+                        <div class="stat-card">
+                            <div class="stat-icon success">
+                                <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>
+                            </div>
+                            <div class="stat-info">
+                                <div class="stat-value"><?= number_format((int)$totalMoodle) ?></div>
+                                <div class="stat-label">Sincronizados con Moodle</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Buscador Rápido -->
+                    <form method="GET" class="search-container">
+                        <input type="hidden" name="tab" value="listado">
+                        <div class="search-box">
+                            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                            <input type="text" name="search" class="search-input" placeholder="Buscar por Nombre, DNI, Teléfono o Email..." value="<?= htmlspecialchars($search) ?>">
+                        </div>
+                        <div style="display: flex; gap: 0.5rem;">
+                            <button type="submit" class="search-btn">Buscar</button>
+                            <?php if ($search !== ''): ?>
+                                <a href="?tab=listado" class="btn-action" style="padding: 0.6rem 1.2rem; background: #f1f5f9; color: #475569; border-color: #cbd5e1; display: inline-flex; align-items: center; justify-content: center; height: auto;">Limpiar</a>
+                            <?php endif; ?>
+                        </div>
+                    </form>
+
+                    <!-- Tabla de Alumnos -->
+                    <div class="table-scroll-wrapper">
+                        <div class="table-responsive" id="tableResponsive">
+                            <table class="table-custom">
+                                <thead>
+                                    <tr>
+                                        <th>Nombre Completo</th>
+                                        <th>NIF / NIE</th>
+                                        <th>Email Principal</th>
+                                        <th>Teléfono</th>
+                                        <th>Moodle Sync</th>
+                                        <th>Fecha Alta</th>
+                                        <th style="text-align: center; width: 150px;">Acciones</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php if (empty($alumnosList)): ?>
+                                        <tr>
+                                            <td colspan="7" style="text-align: center; padding: 3rem; color: var(--text-muted);">
+                                                No se encontraron alumnos registrados en el sistema.
+                                            </td>
+                                        </tr>
+                                    <?php else: ?>
+                                        <?php foreach ($alumnosList as $alumno):
+                                            $fullName = trim(($alumno['nombre'] ?? '') . ' ' . ($alumno['primer_apellido'] ?? '') . ' ' . ($alumno['segundo_apellido'] ?? ''));
+                                            $phone = !empty($alumno['telefono']) ? $alumno['telefono'] : (!empty($alumno['telefono_empresa']) ? $alumno['telefono_empresa'] : '---');
+                                            $dateAlta = !empty($alumno['creado_en']) ? date('d/m/Y H:i', strtotime($alumno['creado_en'])) : '---';
+                                            $isSynced = !empty($alumno['moodle_user_id']);
+                                            $initials = mb_strtoupper(mb_substr(trim($alumno['nombre'] ?? ''), 0, 1) . mb_substr(trim($alumno['primer_apellido'] ?? ''), 0, 1));
+                                            if ($initials === '') $initials = 'AL';
+                                        ?>
+                                            <tr>
+                                                <td>
+                                                    <div style="display: flex; align-items: center; gap: 10px;">
+                                                        <div class="alu-avatar" style="width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #2563eb, #4f46e5); color: #fff; font-size: 0.78rem; font-weight: 700;"><?= htmlspecialchars($initials) ?></div>
+                                                        <a href="ficha_alumno.php?id=<?= (int)$alumno['id'] ?>" class="alu-name-link">
+                                                            <?= htmlspecialchars($fullName !== '' ? $fullName : 'Sin nombre') ?>
+                                                        </a>
+                                                    </div>
+                                                </td>
+                                                <td style="font-family: monospace; font-size: 0.88rem;">
+                                                    <?= !empty($alumno['dni']) ? htmlspecialchars($alumno['dni']) : '<span class="cell-empty">---</span>' ?>
+                                                </td>
+                                                <td>
+                                                    <?php if (!empty($alumno['email'])): ?>
+                                                        <span class="cell-email" title="<?= htmlspecialchars($alumno['email']) ?>"><?= htmlspecialchars($alumno['email']) ?></span>
+                                                    <?php else: ?>
+                                                        <span class="cell-empty">---</span>
+                                                    <?php endif; ?>
+                                                </td>
+                                                <td><?= htmlspecialchars($phone) ?></td>
+                                                <td>
+                                                    <?php if ($isSynced): ?>
+                                                        <span class="badge-sync active" title="ID de Moodle: <?= (int)$alumno['moodle_user_id'] ?>">
+                                                            <span style="width: 6px; height: 6px; background: #10b981; border-radius: 50%;"></span>
+                                                            Sincronizado
+                                                        </span>
+                                                    <?php else: ?>
+                                                        <span class="badge-sync inactive">
+                                                            <span style="width: 6px; height: 6px; background: #64748b; border-radius: 50%;"></span>
+                                                            Local
+                                                        </span>
+                                                    <?php endif; ?>
+                                                </td>
+                                                <td><?= htmlspecialchars($dateAlta) ?></td>
+                                                <td style="text-align: center; white-space: nowrap;">
+                                                    <div style="display: flex; gap: 8px; justify-content: center; align-items: center;">
+                                                        <a href="ficha_alumno.php?id=<?= (int)$alumno['id'] ?>" class="btn-action" title="Ver ficha del alumno">
+                                                            <svg viewBox="0 0 24 24" width="14" height="14" style="fill: currentColor; vertical-align: middle; margin-right: 2px;"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
+                                                            Ficha
+                                                        </a>
+                                                        <?php if (has_permission([ROLE_ADMIN, ROLE_COORD])): ?>
+                                                        <form method="POST" action="ficha_alumno.php?id=<?= (int)$alumno['id'] ?>" style="display: inline; margin: 0;" onsubmit="return confirm('¿Estás seguro de que deseas eliminar a este alumno? Se archivará en la Papelera con sus documentos e inscripciones asociadas.');">
+                                                            <input type="hidden" name="action" value="delete_alumno">
+                                                            <button type="submit" class="btn-delete-alu" title="Eliminar Alumno">
+                                                                <svg style="width: 14px; height: 14px; fill: currentColor;" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
+                                                            </button>
+                                                        </form>
+                                                        <?php endif; ?>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        <?php endforeach; ?>
+                                    <?php endif; ?>
+                                </tbody>
+                            </table>
+                        </div><!-- /#tableResponsive -->
+                    </div><!-- /.table-scroll-wrapper -->
+                </div>
+            <?php else: ?>
+                <style>
+                    .alta-wrapper {
+                        max-width: 1120px;
+                        margin: 0 auto;
                     }
                     .alta-hero {
                         display: flex;
