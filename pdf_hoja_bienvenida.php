@@ -170,7 +170,7 @@ if (empty($alumnos)) {
 }
 
 function pdf_iso($string) {
-    return mb_convert_encoding($string, 'ISO-8859-1', 'UTF-8');
+    return mb_convert_encoding((string)$string, 'Windows-1252', 'UTF-8');
 }
 
 class PDF_Hoja_Bienvenida extends FPDF {
@@ -327,10 +327,10 @@ foreach ($alumnos as $alumno) {
     $pdf->Write(4.8, pdf_iso("A continuación le indicamos los datos para acceder al aula virtual. La dirección es la siguiente: "));
     $pdf->SetFont('Arial', 'U', 9.5);
     $pdf->SetTextColor(0, 102, 204);
-    $pdf->Write(4.8, "www.editeformacion.com");
+    $pdf->Write(4.8, "https://aulavirtual.grupoefp.es", "https://aulavirtual.grupoefp.es");
     $pdf->SetFont('Arial', '', 9.5);
     $pdf->SetTextColor(0, 0, 0);
-    $pdf->Write(4.8, pdf_iso(" y debe acceder a \"Aula Virtual\". Recuerde que no podrá acceder al aula hasta la fecha de inicio indicada. Sus datos de usuario y contraseña son los siguientes:\n\n"));
+    $pdf->Write(4.8, pdf_iso(". Recuerde que no podrá acceder al aula hasta la fecha de inicio indicada. Sus datos de usuario y contraseña son los siguientes:\n\n"));
 
     $pdf->SetX(24);
     $pdf->Write(5, pdf_iso("• Usuario: "));
