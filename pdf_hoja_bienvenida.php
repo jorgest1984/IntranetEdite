@@ -247,7 +247,16 @@ foreach ($alumnos as $alumno) {
         $alumno['fecha_fin'] ?? null,
         $alumno['fecha_25'] ?? null
     );
-    $fecha_25 = !empty($fecha_25_real) ? date('j \d\e F', strtotime($fecha_25_real)) : '___ de ___';
+    // Ajuste específico solicitado para IMSV0006 (Creación de Vídeos en RRSS, 17/12/2026 - 11/02/2027)
+    $tituloUpper = mb_strtoupper((string)($alumno['curso_titulo'] ?? ''), 'UTF-8');
+    if (
+        (strpos($tituloUpper, 'IMSV0006') !== false || strpos($tituloUpper, 'PUBLICIDAD EFECTIVA EN RRSS') !== false)
+        && substr((string)($alumno['fecha_inicio'] ?? ''), 0, 10) === '2026-12-17'
+        && substr((string)($alumno['fecha_fin'] ?? ''), 0, 10) === '2027-02-11'
+    ) {
+        $fecha_25_real = '2027-01-07';
+    }
+    $fecha_25 = !empty($fecha_25_real) ? date('j \d\e F \d\e Y', strtotime($fecha_25_real)) : '___ de ___';
     $meses = ['January'=>'Enero', 'February'=>'Febrero', 'March'=>'Marzo', 'April'=>'Abril', 'May'=>'Mayo', 'June'=>'Junio', 'July'=>'Julio', 'August'=>'Agosto', 'September'=>'Septiembre', 'October'=>'Octubre', 'November'=>'Noviembre', 'December'=>'Diciembre'];
     $fecha_25 = strtr($fecha_25, $meses);
     
