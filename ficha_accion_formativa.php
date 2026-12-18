@@ -970,9 +970,12 @@ try {
         /* Stats Seguimiento Moodle */
         .stats-seguimiento {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 1.5rem;
-            margin-bottom: 2rem;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 1.25rem;
+            margin-bottom: 1.75rem;
+            width: 100%;
+            max-width: 100%;
+            box-sizing: border-box;
         }
         .stat-card-seguimiento {
             background: #ffffff;
@@ -1023,29 +1026,54 @@ try {
         }
 
         /* Moodle Seguimiento Table */
+        .table-seguimiento-scroll {
+            width: 100%;
+            max-width: 100%;
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+            margin-top: 1.5rem;
+            border-radius: 12px;
+            border: 1px solid var(--border-color);
+            background: #fff;
+            box-sizing: border-box;
+            scrollbar-width: thin;
+            scrollbar-color: #94a3b8 #f1f5f9;
+        }
+        .table-seguimiento-scroll::-webkit-scrollbar {
+            height: 10px;
+        }
+        .table-seguimiento-scroll::-webkit-scrollbar-track {
+            background: #f1f5f9;
+            border-radius: 999px;
+        }
+        .table-seguimiento-scroll::-webkit-scrollbar-thumb {
+            background: #94a3b8;
+            border-radius: 999px;
+        }
+        .table-seguimiento-scroll::-webkit-scrollbar-thumb:hover {
+            background: #64748b;
+        }
         .table-seguimiento-moodle {
             width: 100%;
             border-collapse: separate;
             border-spacing: 0;
             font-size: 0.82rem;
             background: #fff;
-            border-radius: 12px;
-            overflow: hidden;
-            border: 1px solid var(--border-color);
         }
         .table-seguimiento-moodle th {
             background: #f8fafc;
             color: #475569;
-            padding: 12px 16px;
+            padding: 11px 12px;
             text-align: left;
             font-weight: 700;
             text-transform: uppercase;
             font-size: 0.72rem;
             border-bottom: 2px solid #e2e8f0;
             letter-spacing: 0.05em;
+            white-space: nowrap;
         }
         .table-seguimiento-moodle td {
-            padding: 12px 16px;
+            padding: 11px 12px;
             border-bottom: 1px solid #f1f5f9;
             color: var(--text-color);
             vertical-align: middle;
@@ -2519,7 +2547,7 @@ try {
                     </div>
 
                     <!-- Tabla de Alumnos -->
-                    <div style="overflow-x: auto; margin-top: 1.5rem; border-radius: 8px;">
+                    <div class="table-seguimiento-scroll">
                         <table class="table-seguimiento-moodle">
                             <thead>
                                 <tr>

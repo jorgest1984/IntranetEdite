@@ -801,13 +801,13 @@ class MoodleDB {
             return ['events' => $eventsByUser, 'scorm_seconds' => $scormSecondsByUser, 'scorm_last_ts' => $scormLastTsByUser];
         }
 
-        $prefix = defined('MOODLE_DB_PREFIX') ? MOODLE_DB_PREFIX : 'avefp_';
+        $prefix = $this->getTablePrefix();
         $placeholders = implode(',', array_fill(0, count($validUserIds), '?'));
         $params = array_merge([(int)$moodleCourseId], $validUserIds);
 
-        // 1. Eventos estándar de Moodle con su componente
+        // 1. Eventos estándar de Moodle con su componente e IP
         try {
-            $sqlLogs = "SELECT userid, timecreated, component 
+            $sqlLogs = "SELECT userid, timecreated, component, ip, origin 
                         FROM {$prefix}logstore_standard_log 
                         WHERE courseid = ? AND userid IN ($placeholders) 
                         ORDER BY userid ASC, timecreated ASC";
@@ -815,9 +815,15 @@ class MoodleDB {
             $stmtLogs->execute($params);
             while ($row = $stmtLogs->fetch(PDO::FETCH_ASSOC)) {
                 $uid = (int)$row['userid'];
+                $ip = trim((string)($row['ip'] ?? ''));
+                if ($ip === '0:0:0:0:0:0:0:1') {
+                    $ip = '::1';
+                }
                 $eventsByUser[$uid][] = [
                     't' => (int)$row['timecreated'],
-                    'c' => (string)($row['component'] ?? '')
+                    'c' => (string)($row['component'] ?? ''),
+                    'ip' => $ip,
+                    'origin' => (string)($row['origin'] ?? '')
                 ];
             }
         } catch (Exception $ex) {}
@@ -842,13 +848,13 @@ class MoodleDB {
                 $uid = (int)$row['userid'];
                 $tm = (int)$row['timemodified'];
                 if ($tm > 0) {
-                    $eventsByUser[$uid][] = ['t' => $tm, 'c' => 'mod_scorm'];
+                    $eventsByUser[$uid][] = ['t' => $tm, 'c' => 'mod_scorm', 'ip' => '', 'is_scorm_track' => true];
                     if (!isset($scormLastTsByUser[$uid]) || $tm > $scormLastTsByUser[$uid]) {
                         $scormLastTsByUser[$uid] = $tm;
                     }
                 }
                 if ($row['element'] === 'x.start.time' && is_numeric($row['value']) && (int)$row['value'] > 1000000000) {
-                    $eventsByUser[$uid][] = ['t' => (int)$row['value'], 'c' => 'mod_scorm'];
+                    $eventsByUser[$uid][] = ['t' => (int)$row['value'], 'c' => 'mod_scorm', 'ip' => '', 'is_scorm_track' => true];
                 }
                 if ($row['element'] === 'cmi.core.total_time' || $row['element'] === 'cmi.total_time') {
                     $sec = self::parseScormDuration($row['value']);
@@ -881,12 +887,16 @@ class MoodleDB {
      *   ya que el estudio dentro del reproductor HTML5/SCORM no genera clics intermedios en Moodle.
      * - En cuestionarios/lecturas (quiz, resource, book, page, lesson, assign): hasta 2 horas (7200s).
      * - En navegación general del curso: umbral estándar de 30 minutos (1800s).
+     * - Si $splitOnIpChange es true, divide la sesión cuando cambia la IP del alumno para poder
+     *   imputar con exactitud las horas realizadas desde cada dirección IP (p. ej. 10% empresa FUNDAE).
      * - Si el tiempo real registrado por SCORM (cmi.core.total_time) supera al de la línea temporal
      *   (por ejemplo, cuando el alumno cierra la pestaña sin volver al curso), se consolida la diferencia.
      */
-    public static function calculateSessionsFromEvents(array $events, $scormTotalSeconds = 0, $scormLastTs = 0) {
+    public static function calculateSessionsFromEvents(array $events, $scormTotalSeconds = 0, $scormLastTs = 0, $splitOnIpChange = false) {
         $sessions = [];
         $timelineSeconds = 0;
+        $lastKnownIp = '';
+        $lastScormIp = '';
 
         if (!empty($events)) {
             usort($events, function($a, $b) {
@@ -902,17 +912,39 @@ class MoodleDB {
             $currentStart = $events[0]['t'];
             $currentLast = $events[0]['t'];
             $prevComp = $events[0]['c'] ?? '';
+            $currentIp = trim((string)($events[0]['ip'] ?? ''));
+            $sessionEvents = 1;
+            if ($currentIp !== '') {
+                $lastKnownIp = $currentIp;
+                if ($prevComp === 'mod_scorm') {
+                    $lastScormIp = $currentIp;
+                }
+            }
             $n = count($events);
 
             for ($i = 1; $i < $n; $i++) {
                 $currTs = $events[$i]['t'];
                 $currComp = $events[$i]['c'] ?? '';
+                $currIp = trim((string)($events[$i]['ip'] ?? ''));
                 $diff = $currTs - $currentLast;
 
-                if ($diff <= 0) {
+                if ($currIp !== '') {
+                    $lastKnownIp = $currIp;
+                    if ($currComp === 'mod_scorm') {
+                        $lastScormIp = $currIp;
+                    }
+                }
+
+                $ipChanged = ($splitOnIpChange && $currIp !== '' && $currentIp !== '' && $currIp !== $currentIp);
+
+                if ($diff <= 0 && !$ipChanged) {
                     if ($currComp === 'mod_scorm') {
                         $prevComp = 'mod_scorm';
                     }
+                    if ($currentIp === '' && $currIp !== '') {
+                        $currentIp = $currIp;
+                    }
+                    $sessionEvents++;
                     continue;
                 }
 
@@ -924,18 +956,26 @@ class MoodleDB {
                     $maxGap = 1800; // 30 minutos para navegación general
                 }
 
-                if ($diff <= $maxGap) {
+                if ($diff <= $maxGap && !$ipChanged) {
                     $currentLast = $currTs;
+                    if ($currentIp === '' && $currIp !== '') {
+                        $currentIp = $currIp;
+                    }
+                    $sessionEvents++;
                 } else {
                     $dur = ($currentLast - $currentStart) + 120; // 2 min de cortesía al cerrar sesión
                     $sessions[] = [
                         'start' => $currentStart,
                         'end' => $currentLast,
-                        'duration' => $dur
+                        'duration' => $dur,
+                        'ip' => $currentIp !== '' ? $currentIp : 'Sin IP',
+                        'events_count' => $sessionEvents
                     ];
                     $timelineSeconds += $dur;
                     $currentStart = $currTs;
                     $currentLast = $currTs;
+                    $currentIp = $currIp;
+                    $sessionEvents = 1;
                 }
                 $prevComp = $currComp;
             }
@@ -944,7 +984,9 @@ class MoodleDB {
             $sessions[] = [
                 'start' => $currentStart,
                 'end' => $currentLast,
-                'duration' => $dur
+                'duration' => $dur,
+                'ip' => $currentIp !== '' ? $currentIp : 'Sin IP',
+                'events_count' => $sessionEvents
             ];
             $timelineSeconds += $dur;
         }
@@ -957,10 +999,13 @@ class MoodleDB {
             $extra = $scormTotalSeconds - $timelineSeconds;
             if ($extra >= 60) {
                 $refTs = $scormLastTs > 0 ? $scormLastTs : (!empty($events) ? $events[count($events) - 1]['t'] : time());
+                $scormIp = $lastScormIp !== '' ? $lastScormIp : ($lastKnownIp !== '' ? $lastKnownIp : 'Sin IP');
                 $sessions[] = [
                     'start' => max(0, $refTs - $extra),
                     'end' => $refTs,
                     'duration' => $extra,
+                    'ip' => $scormIp,
+                    'events_count' => 1,
                     'is_scorm_extra' => true
                 ];
             }
@@ -973,6 +1018,103 @@ class MoodleDB {
             'timeline_seconds' => $timelineSeconds,
             'scorm_seconds' => $scormTotalSeconds
         ];
+    }
+
+    /**
+     * Agrupa sesiones (ya calculadas con IP) en un resumen unificado por dirección IP,
+     * ordenado de mayor a menor tiempo de conexión.
+     */
+    public static function summarizeSessionsByIp(array $sessions) {
+        $byIp = [];
+        foreach ($sessions as $s) {
+            $ip = trim((string)($s['ip'] ?? ''));
+            if ($ip === '') {
+                $ip = 'Sin IP';
+            }
+            if (!isset($byIp[$ip])) {
+                $byIp[$ip] = [
+                    'ip' => $ip,
+                    'total_seconds' => 0,
+                    'sessions_count' => 0,
+                    'events_count' => 0,
+                    'first_access' => $s['start'],
+                    'last_access' => $s['end'] ?? $s['start'],
+                    'sessions' => []
+                ];
+            }
+            $byIp[$ip]['total_seconds'] += (int)($s['duration'] ?? 0);
+            $byIp[$ip]['sessions_count']++;
+            $byIp[$ip]['events_count'] += (int)($s['events_count'] ?? 1);
+            if ($s['start'] < $byIp[$ip]['first_access']) {
+                $byIp[$ip]['first_access'] = $s['start'];
+            }
+            $sEnd = $s['end'] ?? $s['start'];
+            if ($sEnd > $byIp[$ip]['last_access']) {
+                $byIp[$ip]['last_access'] = $sEnd;
+            }
+            $byIp[$ip]['sessions'][] = $s;
+        }
+
+        uasort($byIp, function($a, $b) {
+            return $b['total_seconds'] <=> $a['total_seconds'];
+        });
+
+        return array_values($byIp);
+    }
+
+    /**
+     * Comprueba si una IP coincide con un filtro introducido por el usuario.
+     * Soporta múltiples entradas separadas por coma, punto y coma o salto de línea,
+     * coincidencias exactas, prefijos/comodines (ej. "88.12.45.*" o "88.12.45.") y CIDR IPv4 (ej. "88.12.45.0/24").
+     */
+    public static function ipMatchesFilter($ip, $filterString) {
+        $ip = trim((string)$ip);
+        $filterString = trim((string)$filterString);
+        if ($ip === '' || $ip === 'Sin IP' || $filterString === '') {
+            return false;
+        }
+
+        $tokens = preg_split('/[\s,;]+/', $filterString, -1, PREG_SPLIT_NO_EMPTY);
+        foreach ($tokens as $tok) {
+            $tok = trim($tok);
+            if ($tok === '') continue;
+
+            // Exact match
+            if (strcasecmp($ip, $tok) === 0) {
+                return true;
+            }
+
+            // CIDR IPv4 (ej. 88.12.45.0/24)
+            if (strpos($tok, '/') !== false) {
+                list($subnet, $bits) = explode('/', $tok, 2);
+                $bits = (int)$bits;
+                $ipLong = ip2long($ip);
+                $subLong = ip2long($subnet);
+                if ($ipLong !== false && $subLong !== false && $bits >= 0 && $bits <= 32) {
+                    $mask = $bits === 0 ? 0 : (~0 << (32 - $bits));
+                    if (($ipLong & $mask) === ($subLong & $mask)) {
+                        return true;
+                    }
+                }
+                continue;
+            }
+
+            // Wildcard (ej. 88.12.45.*)
+            if (strpos($tok, '*') !== false) {
+                $pattern = '/^' . str_replace('\*', '.*', preg_quote($tok, '/')) . '$/i';
+                if (preg_match($pattern, $ip)) {
+                    return true;
+                }
+                continue;
+            }
+
+            // Prefijo terminado en punto (ej. 88.12.45.)
+            if (substr($tok, -1) === '.' && stripos($ip, $tok) === 0) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 ?>

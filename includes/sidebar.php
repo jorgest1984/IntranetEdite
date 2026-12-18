@@ -5,7 +5,7 @@ if (!isset($_SESSION['user_id'])) exit();
 $current_page = basename($_SERVER['PHP_SELF']);
 ?>
 <link rel="stylesheet" href="css/modern_ui.css?v=20261127r">
-<link rel="stylesheet" href="css/redesign_2026.css?v=20261203a">
+<link rel="stylesheet" href="css/redesign_2026.css?v=20261218a">
 <script src="js/modern_ui.js?v=20261127r" defer></script>
 <script src="js/redesign_2026.js?v=20261209a" defer></script>
 <script>
