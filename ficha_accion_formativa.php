@@ -2702,6 +2702,16 @@ try {
                                 </svg>
                                 Descargar Informe PDF <?= $grupo_sel_id > 0 ? '(Grupo Seleccionado)' : '' ?>
                             </a>
+
+                            <?php if (has_permission([ROLE_ADMIN, ROLE_COORD])): ?>
+                            <?php $foroDiagQuery = !empty($accion['id_plataforma']) ? $accion['id_plataforma'] : ($accion['abreviatura'] ?? ''); ?>
+                            <a href="recuperar_foros_moodle.php?q=<?= urlencode((string)$foroDiagQuery) ?>" target="_blank" class="btn-sync-moodle" style="background: linear-gradient(135deg, #0284c7, #0369a1); border-color: #0369a1; text-decoration: none; color: white; display: inline-flex; align-items: center;" title="Diagnosticar y recuperar foros o anuncios ocultos en este curso de Moodle">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" style="margin-right: 6px;">
+                                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                                </svg>
+                                Diagnóstico Foros
+                            </a>
+                            <?php endif; ?>
                         </div>
 
                         <?php if (has_permission([ROLE_ADMIN])): ?>

@@ -343,6 +343,12 @@ $current_page = basename($_SERVER['PHP_SELF']);
             </a>
         </li>
         <li>
+            <a href="recuperar_foros_moodle.php" class="<?= $current_page == 'recuperar_foros_moodle.php' ? 'active' : '' ?>">
+                <svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-3 10h-4v4h-2v-4H7v-2h4V6h2v4h4v2z"/></svg>
+                Recuperar Foros Moodle
+            </a>
+        </li>
+        <li>
             <a href="papelera.php" class="<?= $current_page == 'papelera.php' ? 'active' : '' ?>">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:18px;height:18px;margin-right:12px;opacity:0.7;"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                 Papelera de Reciclaje

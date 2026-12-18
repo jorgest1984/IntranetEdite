@@ -15,7 +15,7 @@ if (!$moodleDb->isConnected()) {
 $mpdo = $moodleDb->getPDO();
 $prefix = $moodleDb->getTablePrefix();
 
-$q = trim((string)($_REQUEST['q'] ?? 'ADGD251PO'));
+$q = trim((string)($_REQUEST['q'] ?? ''));
 $msgSuccess = '';
 $msgError = '';
 
