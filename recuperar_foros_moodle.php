@@ -24,22 +24,103 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['action'])) {
     $action = (string)$_POST['action'];
     $discId = (int)($_POST['discussion_id'] ?? 0);
     $targetForumId = (int)($_POST['target_forum_id'] ?? 0);
+    $targetGroupId = isset($_POST['target_group_id']) ? (int)$_POST['target_group_id'] : -1;
 
     try {
+        // Helper local para reparar integridad de una discusión (firstpost, userid, usermodified, course, fechas, groupid)
+        $repairDiscussion = function(int $did, int $gidToSet = -1, ?int $newForumId = null) use ($mpdo, $prefix) {
+            $stD = $mpdo->prepare("SELECT * FROM {$prefix}forum_discussions WHERE id = ? LIMIT 1");
+            $stD->execute([$did]);
+            $d = $stD->fetch(PDO::FETCH_ASSOC);
+            if (!$d) return false;
+
+            $forumId = $newForumId ?: (int)$d['forum'];
+            $stF = $mpdo->prepare("SELECT id, course FROM {$prefix}forum WHERE id = ? LIMIT 1");
+            $stF->execute([$forumId]);
+            $fRow = $stF->fetch(PDO::FETCH_ASSOC);
+            $courseId = $fRow ? (int)$fRow['course'] : (int)$d['course'];
+
+            // 1. Verificar firstpost válido
+            $firstPostId = (int)$d['firstpost'];
+            $postRow = null;
+            if ($firstPostId > 0) {
+                $stP = $mpdo->prepare("SELECT id, userid FROM {$prefix}forum_posts WHERE id = ? LIMIT 1");
+                $stP->execute([$firstPostId]);
+                $postRow = $stP->fetch(PDO::FETCH_ASSOC);
+            }
+            if (!$postRow) {
+                $stP2 = $mpdo->prepare("SELECT id, userid FROM {$prefix}forum_posts WHERE discussion = ? ORDER BY id ASC LIMIT 1");
+                $stP2->execute([$did]);
+                $postRow = $stP2->fetch(PDO::FETCH_ASSOC);
+                if ($postRow) {
+                    $firstPostId = (int)$postRow['id'];
+                }
+            }
+
+            // 2. Verificar que userid y usermodified existan en {$prefix}user (Moodle hace INNER JOIN con ambos!)
+            $checkUser = function($uid) use ($mpdo, $prefix) {
+                $uid = (int)$uid;
+                if ($uid <= 0) return false;
+                $stU = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE id = ? LIMIT 1");
+                $stU->execute([$uid]);
+                return (bool)$stU->fetchColumn();
+            };
+            $fallbackAdmin = (int)($mpdo->query("SELECT id FROM {$prefix}user WHERE deleted = 0 ORDER BY id ASC LIMIT 1")->fetchColumn() ?: 2);
+
+            $validUserId = $checkUser($d['userid']) ? (int)$d['userid'] : ($postRow && $checkUser($postRow['userid']) ? (int)$postRow['userid'] : $fallbackAdmin);
+            $validUserMod = $checkUser($d['usermodified']) ? (int)$d['usermodified'] : $validUserId;
+
+            if ($postRow && !$checkUser($postRow['userid'])) {
+                $mpdo->prepare("UPDATE {$prefix}forum_posts SET userid = ? WHERE id = ?")->execute([$validUserId, $firstPostId]);
+            }
+
+            $stUpd = $mpdo->prepare("
+                UPDATE {$prefix}forum_discussions
+                SET course = ?, forum = ?, firstpost = ?, userid = ?, usermodified = ?,
+                    groupid = ?, timestart = 0, timeend = 0, timemodified = ?
+                WHERE id = ?
+            ");
+            $stUpd->execute([$courseId, $forumId, $firstPostId, $validUserId, $validUserMod, $gidToSet, time(), $did]);
+
+            // Refrescar caché del curso en Moodle
+            $mpdo->prepare("UPDATE {$prefix}course SET cacherev = cacherev + 1 WHERE id = ?")->execute([$courseId]);
+            return $courseId;
+        };
+
         if ($action === 'make_visible' && $discId > 0) {
-            $st = $mpdo->prepare("UPDATE {$prefix}forum_discussions SET groupid = -1, timestart = 0, timeend = 0, timemodified = ? WHERE id = ?");
-            $st->execute([time(), $discId]);
-            $msgSuccess = "Tema #{$discId} restaurado a 'Todos los participantes' y sin restricción de fechas.";
+            $repairDiscussion($discId, -1, null);
+            $msgSuccess = "Tema #{$discId} reparado y puesto visible para 'Todos los participantes' (sin fechas límite y con integridad de autor/post verificada).";
+        } elseif ($action === 'assign_group' && $discId > 0) {
+            $repairDiscussion($discId, $targetGroupId, null);
+            $msgSuccess = "Tema #{$discId} asignado al grupo ID {$targetGroupId} y reparado.";
         } elseif ($action === 'move_to_forum' && $discId > 0 && $targetForumId > 0) {
+            $repairDiscussion($discId, -1, $targetForumId);
+            $msgSuccess = "Tema #{$discId} movido al foro #{$targetForumId} y visible para todos los participantes.";
+        } elseif ($action === 'fix_forum_all' && $targetForumId > 0) {
+            // Desactivar "Grupos separados" en este foro (groupmode = 0) y reparar TODOS sus temas
             $stF = $mpdo->prepare("SELECT id, course FROM {$prefix}forum WHERE id = ? LIMIT 1");
             $stF->execute([$targetForumId]);
             $fRow = $stF->fetch(PDO::FETCH_ASSOC);
             if ($fRow) {
-                $st = $mpdo->prepare("UPDATE {$prefix}forum_discussions SET course = ?, forum = ?, groupid = -1, timestart = 0, timeend = 0, timemodified = ? WHERE id = ?");
-                $st->execute([(int)$fRow['course'], $targetForumId, time(), $discId]);
-                $msgSuccess = "Tema #{$discId} movido al foro #{$targetForumId} y visible para todos los participantes.";
+                $cidF = (int)$fRow['course'];
+                $mpdo->prepare("
+                    UPDATE {$prefix}course_modules cm
+                    JOIN {$prefix}modules m ON cm.module = m.id
+                    SET cm.groupmode = 0, cm.groupingid = 0, cm.visible = 1
+                    WHERE m.name = 'forum' AND cm.instance = ? AND cm.course = ?
+                ")->execute([$targetForumId, $cidF]);
+
+                $stAllD = $mpdo->prepare("SELECT id FROM {$prefix}forum_discussions WHERE forum = ?");
+                $stAllD->execute([$targetForumId]);
+                $repairedCount = 0;
+                foreach ($stAllD->fetchAll(PDO::FETCH_COLUMN) as $didItem) {
+                    $repairDiscussion((int)$didItem, -1, $targetForumId);
+                    $repairedCount++;
+                }
+                $mpdo->prepare("UPDATE {$prefix}course SET cacherev = cacherev + 1 WHERE id = ?")->execute([$cidF]);
+                $msgSuccess = "Foro #{$targetForumId} cambiado a 'Sin grupos' (visible para todos), caché de Moodle refrescada y {$repairedCount} tema(s) reparados.";
             } else {
-                $msgError = "No se encontró el foro destino #{$targetForumId}.";
+                $msgError = "No se encontró el foro #{$targetForumId}.";
             }
         }
     } catch (Throwable $ex) {
@@ -94,20 +175,22 @@ if (!empty($courseIds)) {
         $forumsByCourse[(int)$f['course']][] = $f;
     }
 
-    // 4. Todos los temas de debate en esos cursos (incluso ocultos, expirados o con grupo borrado)
+    // 4. Todos los temas de debate en esos cursos (verificando todos los JOIN que exige Moodle)
     $stD = $mpdo->prepare("
-        SELECT d.id, d.course, d.forum, d.name, d.groupid, d.timestart, d.timeend, d.timemodified, d.userid,
-               f.name as forum_name, f.type as forum_type,
-               p.subject, p.message, p.created as post_created,
-               CONCAT(COALESCE(u.firstname,''), ' ', COALESCE(u.lastname,'')) as author_name
+        SELECT d.id, d.course, d.forum, d.name, d.firstpost, d.groupid, d.timestart, d.timeend, d.timemodified, d.userid, d.usermodified,
+               f.name as forum_name, f.type as forum_type, f.course as forum_course,
+               p.id as post_exists_id, p.userid as post_userid, p.subject, p.message, p.created as post_created,
+               u.id as author_exists_id, CONCAT(COALESCE(u.firstname,''), ' ', COALESCE(u.lastname,'')) as author_name,
+               um.id as usermod_exists_id
         FROM {$prefix}forum_discussions d
         LEFT JOIN {$prefix}forum f ON d.forum = f.id
         LEFT JOIN {$prefix}forum_posts p ON p.id = d.firstpost
-        LEFT JOIN {$prefix}user u ON u.id = d.userid
-        WHERE d.course IN ($ph)
+        LEFT JOIN {$prefix}user u ON u.id = p.userid
+        LEFT JOIN {$prefix}user um ON um.id = d.usermodified
+        WHERE d.course IN ($ph) OR f.course IN ($ph)
         ORDER BY d.timemodified DESC
     ");
-    $stD->execute($courseIds);
+    $stD->execute(array_merge($courseIds, $courseIds));
     $discussions = $stD->fetchAll(PDO::FETCH_ASSOC);
 
     // 5. Papelera de reciclaje de Moodle (si existe la tabla)
@@ -198,7 +281,7 @@ $nowTs = time();
                         <div style="margin-top:8px;overflow-x:auto;">
                             <table class="diag-table">
                                 <thead>
-                                    <tr><th>Forum ID</th><th>Nombre</th><th>Tipo</th><th>CMID</th><th>Modo grupo</th><th>Temas</th></tr>
+                                    <tr><th>Forum ID</th><th>Nombre</th><th>Tipo</th><th>CMID</th><th>Modo grupo</th><th>Temas</th><th>Acción rápida</th></tr>
                                 </thead>
                                 <tbody>
                                     <?php foreach ($cForums as $f): ?>
@@ -209,6 +292,17 @@ $nowTs = time();
                                             <td><?= $f['cmid'] ? ('#' . (int)$f['cmid'] . ($f['cm_visible'] ? '' : ' (Oculto)')) : '<span class="tag tag-err">Huérfano</span>' ?></td>
                                             <td><?= (int)$f['groupmode'] === 1 ? 'Grupos separados' : ((int)$f['groupmode'] === 2 ? 'Grupos visibles' : 'Sin grupos') ?></td>
                                             <td><strong><?= (int)$f['disc_count'] ?></strong></td>
+                                            <td>
+                                                <?php if ((int)$f['disc_count'] > 0): ?>
+                                                <form method="POST" style="margin:0;">
+                                                    <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
+                                                    <input type="hidden" name="target_forum_id" value="<?= (int)$f['id'] ?>">
+                                                    <button type="submit" name="action" value="fix_forum_all" class="btn-primary" style="padding:5px 10px;font-size:0.74rem;" onclick="return confirm('Esto pondrá el foro en modo Sin grupos y reparará todos sus temas para que sean visibles inmediatamente. ¿Continuar?');">Reparar foro y mostrar temas</button>
+                                                </form>
+                                                <?php else: ?>
+                                                    <span style="color:#94a3b8;font-size:0.75rem;">—</span>
+                                                <?php endif; ?>
+                                            </td>
                                         </tr>
                                     <?php endforeach; ?>
                                 </tbody>
@@ -231,9 +325,13 @@ $nowTs = time();
                             <tbody>
                                 <?php foreach ($discussions as $d): ?>
                                     <?php
-                                    $cid = (int)$d['course'];
+                                    $cid = (int)($d['forum_course'] ?: $d['course']);
                                     $gid = (int)$d['groupid'];
                                     $issues = [];
+                                    if (empty($d['post_exists_id'])) $issues[] = "ERROR: firstpost (#{$d['firstpost']}) no existe en forum_posts";
+                                    if (empty($d['author_exists_id'])) $issues[] = "ERROR: autor (UID {$d['post_userid']}) no existe en user";
+                                    if (empty($d['usermod_exists_id'])) $issues[] = "ERROR: usermodified (UID {$d['usermodified']}) no existe en user";
+                                    if ((int)$d['course'] !== $cid) $issues[] = "ERROR: course ({$d['course']}) != foro course ({$cid})";
                                     if ($gid > 0 && empty($groupsByCourse[$cid][$gid])) {
                                         $issues[] = "Grupo borrado (ID {$gid})";
                                     } elseif ($gid > 0) {
@@ -254,7 +352,7 @@ $nowTs = time();
                                                 <span class="tag tag-ok">Visible (Todos)</span>
                                             <?php else: ?>
                                                 <?php foreach ($issues as $iss): ?>
-                                                    <div style="margin-bottom:3px;"><span class="tag tag-warn"><?= htmlspecialchars($iss) ?></span></div>
+                                                    <div style="margin-bottom:3px;"><span class="tag <?= strpos($iss, 'ERROR:') === 0 ? 'tag-err' : 'tag-warn' ?>"><?= htmlspecialchars($iss) ?></span></div>
                                                 <?php endforeach; ?>
                                             <?php endif; ?>
                                         </td>
@@ -262,7 +360,17 @@ $nowTs = time();
                                             <form method="POST" style="display:flex;flex-direction:column;gap:6px;">
                                                 <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
                                                 <input type="hidden" name="discussion_id" value="<?= (int)$d['id'] ?>">
-                                                <button type="submit" name="action" value="make_visible" class="btn-primary" style="padding:5px 10px;font-size:0.75rem;">Hacer visible para todos</button>
+                                                <button type="submit" name="action" value="make_visible" class="btn-primary" style="padding:5px 10px;font-size:0.75rem;">Reparar y hacer visible</button>
+                                                <?php if (!empty($groupsByCourse[$cid])): ?>
+                                                    <div style="display:flex;gap:4px;">
+                                                        <select name="target_group_id" style="font-size:0.75rem;padding:4px;">
+                                                            <?php foreach ($groupsByCourse[$cid] as $gIdOpt => $gNameOpt): ?>
+                                                                <option value="<?= (int)$gIdOpt ?>" <?= $gid === (int)$gIdOpt ? 'selected' : '' ?>><?= htmlspecialchars($gNameOpt) ?></option>
+                                                            <?php endforeach; ?>
+                                                        </select>
+                                                        <button type="submit" name="action" value="assign_group" style="padding:4px 8px;font-size:0.75rem;border-radius:6px;border:1px solid #cbd5e1;cursor:pointer;">Asignar grupo</button>
+                                                    </div>
+                                                <?php endif; ?>
                                                 <?php if (!empty($forumsByCourse[$cid]) && count($forumsByCourse[$cid]) > 1): ?>
                                                     <div style="display:flex;gap:4px;">
                                                         <select name="target_forum_id" style="font-size:0.75rem;padding:4px;">
