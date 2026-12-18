@@ -5,9 +5,9 @@ if (!isset($_SESSION['user_id'])) exit();
 $current_page = basename($_SERVER['PHP_SELF']);
 ?>
 <link rel="stylesheet" href="css/modern_ui.css?v=20261127r">
-<link rel="stylesheet" href="css/redesign_2026.css?v=20261218a">
+<link rel="stylesheet" href="css/redesign_2026.css?v=20261218b">
 <script src="js/modern_ui.js?v=20261127r" defer></script>
-<script src="js/redesign_2026.js?v=20261209a" defer></script>
+<script src="js/redesign_2026.js?v=20261218b" defer></script>
 <script>
     // Aplicar el ancho de la sidebar, diseño 2026 y tema antes de que se renderice el resto para evitar destellos
     (function() {

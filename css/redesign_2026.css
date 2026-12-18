@@ -296,6 +296,25 @@ html.ui-v2 .fp-sidebar::-webkit-scrollbar-thumb {
     display: none;
 }
 
+/* Scroll / Navigation Progress Bar */
+#efp-v2-progress {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 0%;
+    height: 3px;
+    background: linear-gradient(90deg, #2563eb 0%, #0ea5e9 55%, #6366f1 100%);
+    box-shadow: 0 0 10px rgba(14, 165, 233, 0.55);
+    z-index: 99999;
+    pointer-events: none;
+    transition: width 0.12s ease-out, opacity 0.25s ease;
+    opacity: 0;
+}
+
+#efp-v2-progress.is-active {
+    opacity: 1;
+}
+
 html.ui-v2 #efp-v2-topbar {
     display: flex;
     align-items: center;
@@ -306,19 +325,37 @@ html.ui-v2 #efp-v2-topbar {
     top: 12px;
     z-index: 90;
     margin-bottom: 1.35rem;
-    padding: 10px 16px;
+    padding: 9px 15px;
     border-radius: 16px;
-    background: rgba(255, 255, 255, 0.78);
-    backdrop-filter: blur(16px) saturate(180%);
-    -webkit-backdrop-filter: blur(16px) saturate(180%);
+    background: rgba(255, 255, 255, 0.8);
+    backdrop-filter: blur(18px) saturate(190%);
+    -webkit-backdrop-filter: blur(18px) saturate(190%);
     border: 1px solid rgba(15, 23, 42, 0.08);
     box-shadow: 0 8px 24px -8px rgba(15, 23, 42, 0.08);
+    transition: box-shadow 0.25s ease, background-color 0.25s ease, border-color 0.25s ease;
+}
+
+html.ui-v2 #efp-v2-topbar.is-scrolled {
+    background: rgba(255, 255, 255, 0.92);
+    border-color: rgba(37, 99, 235, 0.16);
+    box-shadow: 0 14px 32px -10px rgba(15, 23, 42, 0.16);
 }
 
 html.ui-v2.dark-theme #efp-v2-topbar {
-    background: rgba(13, 21, 38, 0.78);
+    background: rgba(13, 21, 38, 0.8);
     border-color: rgba(148, 163, 184, 0.16);
     box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.5);
+}
+
+html.ui-v2.dark-theme #efp-v2-topbar.is-scrolled {
+    background: rgba(13, 21, 38, 0.94);
+    border-color: rgba(56, 189, 248, 0.25);
+    box-shadow: 0 16px 36px -10px rgba(0, 0, 0, 0.72);
+}
+
+@keyframes v2DotPulse {
+    0%, 100% { box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18); }
+    50% { box-shadow: 0 0 0 6px rgba(14, 165, 233, 0.08); }
 }
 
 .v2-tb-left {
@@ -326,6 +363,28 @@ html.ui-v2.dark-theme #efp-v2-topbar {
     align-items: center;
     gap: 10px;
     min-width: 0;
+}
+
+.v2-tb-back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    border: 1px solid var(--v2-border-strong);
+    background: var(--v2-surface);
+    color: var(--v2-ink-2);
+    cursor: pointer;
+    transition: all 0.18s ease;
+    flex-shrink: 0;
+}
+
+.v2-tb-back:hover {
+    color: var(--v2-primary);
+    border-color: rgba(37, 99, 235, 0.35);
+    background: rgba(37, 99, 235, 0.08);
+    transform: translateX(-2px);
 }
 
 .v2-tb-crumb {
@@ -336,6 +395,10 @@ html.ui-v2.dark-theme #efp-v2-topbar {
     font-size: 0.88rem;
     font-weight: 700;
     color: var(--v2-ink);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .v2-tb-dot {
@@ -343,7 +406,7 @@ html.ui-v2.dark-theme #efp-v2-topbar {
     height: 9px;
     border-radius: 50%;
     background: linear-gradient(135deg, #2563eb, #0ea5e9);
-    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+    animation: v2DotPulse 3s ease-in-out infinite;
     flex-shrink: 0;
 }
 
@@ -657,6 +720,56 @@ html.ui-v2 .tile {
     transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s ease !important;
 }
 
+/* Cursor-following radial spotlight glow on tiles & KPI cards */
+html.ui-v2 .tile::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(280px circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, 0.26), transparent 65%);
+    opacity: 0;
+    transition: opacity 0.28s ease;
+    pointer-events: none;
+    z-index: 1;
+}
+
+html.ui-v2 .tile:hover::before {
+    opacity: 1;
+}
+
+html.ui-v2 .kpi-card::before,
+html.ui-v2 .stat-card::before,
+html.ui-v2 .stat-card-seguimiento::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), rgba(37, 99, 235, 0.085), transparent 68%);
+    opacity: 0;
+    transition: opacity 0.28s ease;
+    pointer-events: none;
+}
+
+html.ui-v2 .kpi-card:hover::before,
+html.ui-v2 .stat-card:hover::before,
+html.ui-v2 .stat-card-seguimiento:hover::before {
+    opacity: 1;
+}
+
+html.ui-v2 .stat-card-seguimiento {
+    position: relative;
+    overflow: hidden;
+    border-radius: 18px !important;
+    border: 1px solid var(--v2-border) !important;
+    background: var(--v2-surface) !important;
+    box-shadow: var(--v2-shadow-sm) !important;
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s ease, border-color 0.22s ease !important;
+}
+
+html.ui-v2 .stat-card-seguimiento:hover {
+    transform: translateY(-4px) !important;
+    box-shadow: var(--v2-shadow-md) !important;
+    border-color: rgba(37, 99, 235, 0.28) !important;
+}
+
 html.ui-v2 .tile:hover {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 22px 42px -12px rgba(15, 23, 42, 0.36) !important;
 }
@@ -801,14 +914,206 @@ html.ui-v2 table td {
 
 html.ui-v2 .data-table tbody tr,
 html.ui-v2 .perf-table tbody tr,
-html.ui-v2 .log-table tbody tr {
+html.ui-v2 .log-table tbody tr,
+html.ui-v2 .premium-table tbody tr,
+html.ui-v2 .table-seguimiento-moodle tbody tr {
     transition: background-color 0.16s ease;
 }
 
 html.ui-v2 .data-table tbody tr:hover td,
 html.ui-v2 .perf-table tbody tr:hover td,
-html.ui-v2 .log-table tbody tr:hover td {
+html.ui-v2 .log-table tbody tr:hover td,
+html.ui-v2 .premium-table tbody tr:hover td,
+html.ui-v2 .table-seguimiento-moodle tbody tr:hover td {
     background-color: rgba(37, 99, 235, 0.055) !important;
+}
+
+/* Tactile press feedback & selection */
+html.ui-v2 ::selection {
+    background: rgba(37, 99, 235, 0.2);
+    color: var(--v2-ink);
+}
+
+html.ui-v2 button:active:not(:disabled),
+html.ui-v2 .v2-tb-pill:active,
+html.ui-v2 .btn-primary:active {
+    transform: scale(0.975) !important;
+}
+
+/* Click-to-copy badge affordance */
+html.ui-v2 .v2-copyable {
+    cursor: copy;
+    position: relative;
+    transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+html.ui-v2 .v2-copyable:hover {
+    background: rgba(37, 99, 235, 0.12) !important;
+    color: var(--v2-primary) !important;
+    box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.25);
+}
+
+/* Floating Back-to-Top Button */
+#efp-v2-btt {
+    position: fixed;
+    right: 22px;
+    bottom: 22px;
+    z-index: 950;
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    border: 1px solid rgba(37, 99, 235, 0.25);
+    background: rgba(255, 255, 255, 0.88);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    color: var(--v2-primary);
+    box-shadow: 0 10px 26px -6px rgba(15, 23, 42, 0.22);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    opacity: 0;
+    transform: translateY(14px) scale(0.92);
+    pointer-events: none;
+    transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.18s ease, color 0.18s ease;
+}
+
+#efp-v2-btt.is-visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+}
+
+#efp-v2-btt:hover {
+    background: linear-gradient(135deg, #2563eb, #0ea5e9);
+    color: #ffffff;
+    border-color: transparent;
+    transform: translateY(-3px) scale(1.04);
+}
+
+html.ui-v2.dark-theme #efp-v2-btt {
+    background: rgba(15, 23, 42, 0.88);
+    border-color: rgba(56, 189, 248, 0.3);
+    color: #38bdf8;
+}
+
+/* Glassmorphic Toast Notification Stack */
+#efp-v2-toast-container {
+    position: fixed;
+    right: 22px;
+    bottom: 78px;
+    z-index: 99998;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    pointer-events: none;
+    max-width: min(360px, calc(100vw - 32px));
+}
+
+.efp-v2-toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 15px;
+    border-radius: 13px;
+    background: rgba(15, 23, 42, 0.92);
+    color: #f8fafc;
+    font-family: var(--v2-font-sans);
+    font-size: 0.85rem;
+    font-weight: 600;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    box-shadow: 0 16px 34px -10px rgba(2, 6, 23, 0.5);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    transform: translateX(24px);
+    opacity: 0;
+    transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s ease;
+}
+
+.efp-v2-toast.is-shown {
+    transform: translateX(0);
+    opacity: 1;
+}
+
+.efp-v2-toast.toast-success {
+    border-left: 4px solid #10b981;
+}
+
+.efp-v2-toast.toast-info {
+    border-left: 4px solid #38bdf8;
+}
+
+.efp-v2-toast.toast-warning {
+    border-left: 4px solid #f59e0b;
+}
+
+/* Dark-mode polish for specialized cards & IP report panels */
+html.ui-v2.dark-theme .premium-card,
+html.ui-v2.dark-theme .ip-control-card,
+html.ui-v2.dark-theme .ip-summary-box,
+html.ui-v2.dark-theme .table-seguimiento-scroll,
+html.ui-v2.dark-theme .bonificada-dashboard {
+    background: var(--v2-surface) !important;
+    border-color: var(--v2-border) !important;
+    color: var(--v2-ink) !important;
+}
+
+html.ui-v2.dark-theme .ip-control-card h3,
+html.ui-v2.dark-theme .premium-card h3,
+html.ui-v2.dark-theme .stat-card-value {
+    color: var(--v2-ink) !important;
+}
+
+html.ui-v2.dark-theme .table-seguimiento-moodle,
+html.ui-v2.dark-theme .table-seguimiento-moodle td,
+html.ui-v2.dark-theme .premium-table,
+html.ui-v2.dark-theme .premium-table td {
+    background: var(--v2-surface) !important;
+    color: var(--v2-ink) !important;
+    border-color: var(--v2-border) !important;
+}
+
+html.ui-v2.dark-theme .table-seguimiento-moodle th,
+html.ui-v2.dark-theme .premium-table th {
+    background: var(--v2-surface-2) !important;
+    color: var(--v2-muted) !important;
+    border-color: var(--v2-border-strong) !important;
+}
+
+html.ui-v2.dark-theme .ip-code {
+    background: rgba(56, 189, 248, 0.14) !important;
+    color: #e0f2fe !important;
+}
+
+/* Loading spinner inside submitted primary buttons */
+@keyframes v2SpinBtn {
+    to { transform: rotate(360deg); }
+}
+
+.v2-btn-spinner {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border: 2px solid rgba(255, 255, 255, 0.35);
+    border-top-color: #ffffff;
+    border-radius: 50%;
+    animation: v2SpinBtn 0.65s linear infinite;
+    margin-right: 6px;
+    vertical-align: -2px;
+}
+
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+    html.ui-v2 .user-hero-card,
+    html.ui-v2 .v2-tb-dot {
+        animation: none !important;
+    }
+    html.ui-v2 .v2-reveal {
+        opacity: 1 !important;
+        transform: none !important;
+        transition: none !important;
+    }
 }
 
 /* 11. STAGGERED REVEAL MOTION */
