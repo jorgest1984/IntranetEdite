@@ -1108,7 +1108,7 @@ class MoodleAPI {
                         'roleid' => (int)$roleId,
                         'userid' => (int)$userId,
                         'courseid' => (int)$courseId,
-                        'status' => (int)$status
+                        'suspend' => (int)$status
                     ]
                 ]
             ];
@@ -1203,14 +1203,114 @@ class MoodleAPI {
         $params = [
             'enrolments' => [
                 [
-                    'roleid' => $roleId,
-                    'userid' => $userId,
-                    'courseid' => $courseId,
-                    'status' => $status
+                    'roleid' => (int)$roleId,
+                    'userid' => (int)$userId,
+                    'courseid' => (int)$courseId,
+                    'suspend' => (int)$status
                 ]
             ]
         ];
         return $this->call('enrol_manual_enrol_users', $params);
+    }
+
+    /**
+     * Suspende la matrícula de un usuario en un curso de Moodle (sin desmatricular ni borrar calificaciones/logs).
+     * Actualiza TODOS los métodos de matriculación activos (manual, self, etc.) en ese curso para que
+     * Moodle Analytics ("Estudiantes en riesgo / sin acceso reciente") deje de emitir avisos de grupos finalizados.
+     * Devuelve: 'suspended' si se suspendió ahora, 'already_suspended' si ya estaba suspendido, 'not_enrolled' si no estaba matriculado.
+     */
+    public function suspendUserInCourse($userId, $courseId, $timeend = null) {
+        $userId = (int)$userId;
+        $courseId = (int)$courseId;
+        if ($userId <= 0 || $courseId <= 0) {
+            return 'not_enrolled';
+        }
+
+        require_once __DIR__ . '/moodle_db.php';
+        $moodleDb = new MoodleDB();
+        $now = time();
+
+        if ($moodleDb->isConnected()) {
+            $mpdo = $moodleDb->getPDO();
+            $prefix = $moodleDb->getTablePrefix();
+
+            $stmtCheck = $mpdo->prepare("
+                SELECT ue.id, ue.status, ue.timeend, e.enrol
+                FROM {$prefix}user_enrolments ue
+                JOIN {$prefix}enrol e ON ue.enrolid = e.id
+                WHERE e.courseid = ? AND ue.userid = ?
+            ");
+            $stmtCheck->execute([$courseId, $userId]);
+            $rows = $stmtCheck->fetchAll(PDO::FETCH_ASSOC);
+
+            if (empty($rows)) {
+                return 'not_enrolled';
+            }
+
+            $anyActive = false;
+            foreach ($rows as $r) {
+                if ((int)$r['status'] === 0) {
+                    $anyActive = true;
+                    break;
+                }
+            }
+
+            if (!$anyActive) {
+                return 'already_suspended';
+            }
+
+            // 1. Intentar por API REST para disparar eventos/cachés de Moodle si es matrícula manual
+            try {
+                $enrolPayload = [
+                    'roleid' => 5,
+                    'userid' => $userId,
+                    'courseid' => $courseId,
+                    'suspend' => 1
+                ];
+                if ($timeend !== null && (int)$timeend > 0) {
+                    $enrolPayload['timeend'] = (int)$timeend;
+                }
+                $this->call('enrol_manual_enrol_users', ['enrolments' => [$enrolPayload]]);
+            } catch (Exception $apiEx) {
+                // Continuar con BD directa
+            }
+
+            // 2. Garantizar en BD directa que TODAS las matrículas del usuario en ese curso quedan suspendidas (status = 1)
+            if ($timeend !== null && (int)$timeend > 0) {
+                $stmtUpd = $mpdo->prepare("
+                    UPDATE {$prefix}user_enrolments ue
+                    JOIN {$prefix}enrol e ON ue.enrolid = e.id
+                    SET ue.status = 1,
+                        ue.timeend = CASE WHEN ue.timeend = 0 OR ue.timeend > ? THEN ? ELSE ue.timeend END,
+                        ue.timemodified = ?
+                    WHERE e.courseid = ? AND ue.userid = ? AND ue.status = 0
+                ");
+                $stmtUpd->execute([(int)$timeend, (int)$timeend, $now, $courseId, $userId]);
+            } else {
+                $stmtUpd = $mpdo->prepare("
+                    UPDATE {$prefix}user_enrolments ue
+                    JOIN {$prefix}enrol e ON ue.enrolid = e.id
+                    SET ue.status = 1, ue.timemodified = ?
+                    WHERE e.courseid = ? AND ue.userid = ? AND ue.status = 0
+                ");
+                $stmtUpd->execute([$now, $courseId, $userId]);
+            }
+
+            return 'suspended';
+        }
+
+        // Fallback solo API si no hay conexión directa a BD Moodle
+        $enrolPayload = [
+            'roleid' => 5,
+            'userid' => $userId,
+            'courseid' => $courseId,
+            'suspend' => 1
+        ];
+        if ($timeend !== null && (int)$timeend > 0) {
+            $enrolPayload['timeend'] = (int)$timeend;
+        }
+        $this->call('enrol_manual_enrol_users', ['enrolments' => [$enrolPayload]]);
+        return 'suspended';
     }
     
     /**
