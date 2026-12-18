@@ -865,9 +865,18 @@ $ccaa = [
                         <input type="date" name="fecha_fin" id="fecha_fin" class="form-control" value="<?= $grupo['fecha_fin'] ?? '' ?>" style="border-color: #93c5fd;">
                     </div>
 
+                    <?php
+                    require_once 'includes/FechaHitoHelper.php';
+                    $fecha_25_mostrar = $grupo['fecha_25'] ?? '';
+                    $fecha_50_mostrar = $grupo['fecha_1_2_curso'] ?? '';
+                    if (!empty($grupo['fecha_inicio']) && !empty($grupo['fecha_fin'])) {
+                        $fecha_25_mostrar = FechaHitoHelper::resolverFecha25Efectiva($pdo, (int)$id, $grupo['fecha_inicio'], $grupo['fecha_fin'], $fecha_25_mostrar) ?? $fecha_25_mostrar;
+                        $fecha_50_mostrar = FechaHitoHelper::resolverFecha50Efectiva($pdo, (int)$id, $grupo['fecha_inicio'], $grupo['fecha_fin'], $fecha_50_mostrar) ?? $fecha_50_mostrar;
+                    }
+                    ?>
                     <div class="form-group">
                         <label>Fecha 25%:</label>
-                        <input type="date" name="fecha_25" id="fecha_25" class="form-control" value="<?= $grupo['fecha_25'] ?? '' ?>">
+                        <input type="date" name="fecha_25" id="fecha_25" class="form-control" value="<?= htmlspecialchars($fecha_25_mostrar) ?>">
                     </div>
                     <div class="form-group">
                         <label>Plazo S10:</label>
@@ -888,7 +897,7 @@ $ccaa = [
 
                     <div class="form-group">
                         <label>Fecha 1/2 curso:</label>
-                        <input type="date" name="fecha_1_2_curso" id="fecha_1_2_curso" class="form-control" value="<?= $grupo['fecha_1_2_curso'] ?? '' ?>">
+                        <input type="date" name="fecha_1_2_curso" id="fecha_1_2_curso" class="form-control" value="<?= htmlspecialchars($fecha_50_mostrar) ?>">
                     </div>
                     <div class="form-group">
                         <label>Fecha 7 días fin:</label>
@@ -1648,21 +1657,17 @@ $ccaa = [
             let iso25 = null;
             let iso50 = null;
 
-            // Prioridad 1: Si existen sesiones reales programadas en calendario_sesiones dentro del rango, acumular minutos
+            // Prioridad 1: Si existen sesiones reales programadas en calendario_sesiones dentro del rango (redondeo floor igual que plataforma antigua)
             const sesEnRango = (SESIONES_GRUPO_HITO || []).filter(s => s.fecha >= valInicio && s.fecha <= valFin);
             if (sesEnRango.length > 0) {
-                const totalMins = sesEnRango.reduce((acc, s) => acc + (parseFloat(s.mins) || 60), 0);
-                if (totalMins > 0) {
-                    let acc = 0;
-                    for (const s of sesEnRango) {
-                        acc += (parseFloat(s.mins) || 60);
-                        if (!iso25 && acc >= totalMins * 0.25) iso25 = s.fecha;
-                        if (!iso50 && acc >= totalMins * 0.50) iso50 = s.fecha;
-                    }
-                }
+                const nSes = sesEnRango.length;
+                const idx25Ses = Math.min(nSes - 1, Math.max(1, Math.floor(nSes * 0.25)) - 1);
+                const idx50Ses = Math.min(nSes - 1, Math.max(1, Math.floor(nSes * 0.50)) - 1);
+                iso25 = sesEnRango[idx25Ses].fecha;
+                iso50 = sesEnRango[idx50Ses].fecha;
             }
 
-            // Prioridad 2: Días lectivos (L-V o días marcados) excluyendo festivos nacionales y vacaciones de calendario_dias
+            // Prioridad 2: Días lectivos (L-V o días marcados) excluyendo festivos nacionales y vacaciones de calendario_dias (redondeo floor)
             if (!iso25 || !iso50) {
                 const lectivos = [];
                 const cursor = new Date(dInicio.getTime());
@@ -1676,16 +1681,16 @@ $ccaa = [
                 }
 
                 if (lectivos.length > 0) {
-                    const idx25 = Math.max(0, Math.min(lectivos.length - 1, Math.ceil(lectivos.length * 0.25) - 1));
-                    const idx50 = Math.max(0, Math.min(lectivos.length - 1, Math.ceil(lectivos.length * 0.50) - 1));
+                    const idx25 = Math.min(lectivos.length - 1, Math.max(1, Math.floor(lectivos.length * 0.25)) - 1);
+                    const idx50 = Math.min(lectivos.length - 1, Math.max(1, Math.floor(lectivos.length * 0.50)) - 1);
                     if (!iso25) iso25 = lectivos[idx25];
                     if (!iso50) iso50 = lectivos[idx50];
                 } else {
                     const diffDays = Math.round((dFin.getTime() - dInicio.getTime()) / (1000 * 60 * 60 * 24));
                     const d25Fallback = new Date(dInicio.getTime());
-                    d25Fallback.setDate(d25Fallback.getDate() + Math.round(diffDays * 0.25));
+                    d25Fallback.setDate(d25Fallback.getDate() + Math.floor(diffDays * 0.25));
                     const d50Fallback = new Date(dInicio.getTime());
-                    d50Fallback.setDate(d50Fallback.getDate() + Math.round(diffDays * 0.50));
+                    d50Fallback.setDate(d50Fallback.getDate() + Math.floor(diffDays * 0.50));
                     if (!iso25) iso25 = formatDateISO(d25Fallback);
                     if (!iso50) iso50 = formatDateISO(d50Fallback);
                 }

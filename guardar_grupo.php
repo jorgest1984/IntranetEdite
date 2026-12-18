@@ -140,15 +140,16 @@ $fecha_7_dias_fin = !empty($_POST['fecha_7_dias_fin']) ? $_POST['fecha_7_dias_fi
 $fecha_3_dias_fin = !empty($_POST['fecha_3_dias_fin']) ? $_POST['fecha_3_dias_fin'] : null;
 
 if ($fecha_inicio && $fecha_fin && strtotime($fecha_fin) >= strtotime($fecha_inicio)) {
+    require_once 'includes/FechaHitoHelper.php';
     $ts_inicio = strtotime($fecha_inicio);
     $ts_fin = strtotime($fecha_fin);
-    $diff_days = round(($ts_fin - $ts_inicio) / 86400);
+    $hitosCalc = FechaHitoHelper::calcularHitos($pdo, (int)($id ?? 0), $fecha_inicio, $fecha_fin);
 
-    if (empty($fecha_25)) {
-        $fecha_25 = date('Y-m-d', $ts_inicio + (round($diff_days * 0.25) * 86400));
+    if (empty($fecha_25) && !empty($hitosCalc['fecha_25'])) {
+        $fecha_25 = $hitosCalc['fecha_25'];
     }
-    if (empty($fecha_1_2_curso)) {
-        $fecha_1_2_curso = date('Y-m-d', $ts_inicio + (round($diff_days * 0.50) * 86400));
+    if (empty($fecha_1_2_curso) && !empty($hitosCalc['fecha_50'])) {
+        $fecha_1_2_curso = $hitosCalc['fecha_50'];
     }
     if (empty($fecha_7_dias_fin)) {
         $fecha_7_dias_fin = date('Y-m-d', $ts_fin - (7 * 86400));

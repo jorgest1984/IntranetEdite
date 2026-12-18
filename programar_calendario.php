@@ -52,7 +52,8 @@ function cal_sync_group_summary($pdo, $grupo_id) {
             UPDATE grupos
             SET total_sesiones = ?,
                 dias_lunes = ?, dias_martes = ?, dias_miercoles = ?, dias_jueves = ?, dias_viernes = ?, dias_sabado = ?, dias_domingo = ?,
-                fecha_25 = ?, fecha_1_2_curso = ?
+                fecha_25 = ?, fecha_1_2_curso = ?,
+                sesion_15 = ?, sesion_25 = ?, sesion_anterior = ?, sesion_50 = ?
             WHERE id = ?
         ")->execute([
             $totalSes,
@@ -65,6 +66,10 @@ function cal_sync_group_summary($pdo, $grupo_id) {
             in_array(1, $dows) ? 1 : 0,
             $hitos['fecha_25'],
             $hitos['fecha_50'],
+            $hitos['sesion_15'] ?? '',
+            $hitos['sesion_25'] ?? '',
+            $hitos['sesion_anterior'] ?? null,
+            $hitos['sesion_50'] ?? '',
             $grupo_id
         ]);
     } else {
