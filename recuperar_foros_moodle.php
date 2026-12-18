@@ -1,0 +1,335 @@
+<?php
+// recuperar_foros_moodle.php — Herramienta Admin de diagnóstico y recuperación de foros/anuncios en Moodle
+require_once 'includes/auth.php';
+require_once 'includes/config.php';
+require_once 'includes/moodle_db.php';
+
+if (!has_permission([ROLE_ADMIN, ROLE_COORD])) {
+    die("Acceso denegado. Solo Administradores o Coordinadores.");
+}
+
+$moodleDb = new MoodleDB();
+if (!$moodleDb->isConnected()) {
+    die("No se pudo conectar a la base de datos de Moodle: " . htmlspecialchars($moodleDb->getError()));
+}
+$mpdo = $moodleDb->getPDO();
+$prefix = $moodleDb->getTablePrefix();
+
+$q = trim((string)($_REQUEST['q'] ?? 'ADGD251PO'));
+$msgSuccess = '';
+$msgError = '';
+
+// Acciones de recuperación (POST)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['action'])) {
+    $action = (string)$_POST['action'];
+    $discId = (int)($_POST['discussion_id'] ?? 0);
+    $targetForumId = (int)($_POST['target_forum_id'] ?? 0);
+
+    try {
+        if ($action === 'make_visible' && $discId > 0) {
+            $st = $mpdo->prepare("UPDATE {$prefix}forum_discussions SET groupid = -1, timestart = 0, timeend = 0, timemodified = ? WHERE id = ?");
+            $st->execute([time(), $discId]);
+            $msgSuccess = "Tema #{$discId} restaurado a 'Todos los participantes' y sin restricción de fechas.";
+        } elseif ($action === 'move_to_forum' && $discId > 0 && $targetForumId > 0) {
+            $stF = $mpdo->prepare("SELECT id, course FROM {$prefix}forum WHERE id = ? LIMIT 1");
+            $stF->execute([$targetForumId]);
+            $fRow = $stF->fetch(PDO::FETCH_ASSOC);
+            if ($fRow) {
+                $st = $mpdo->prepare("UPDATE {$prefix}forum_discussions SET course = ?, forum = ?, groupid = -1, timestart = 0, timeend = 0, timemodified = ? WHERE id = ?");
+                $st->execute([(int)$fRow['course'], $targetForumId, time(), $discId]);
+                $msgSuccess = "Tema #{$discId} movido al foro #{$targetForumId} y visible para todos los participantes.";
+            } else {
+                $msgError = "No se encontró el foro destino #{$targetForumId}.";
+            }
+        }
+    } catch (Throwable $ex) {
+        $msgError = "Error ejecutando acción: " . $ex->getMessage();
+    }
+}
+
+// 1. Buscar cursos que coincidan con $q
+$courses = [];
+if ($q !== '') {
+    $like = '%' . $q . '%';
+    $stC = $mpdo->prepare("
+        SELECT id, shortname, fullname, idnumber, visible, startdate, enddate
+        FROM {$prefix}course
+        WHERE shortname LIKE ? OR fullname LIKE ? OR idnumber LIKE ? OR id = ?
+        ORDER BY id DESC
+        LIMIT 20
+    ");
+    $stC->execute([$like, $like, $like, is_numeric($q) ? (int)$q : -1]);
+    $courses = $stC->fetchAll(PDO::FETCH_ASSOC);
+}
+
+$courseIds = array_map(function($c) { return (int)$c['id']; }, $courses);
+$forumsByCourse = [];
+$groupsByCourse = [];
+$discussions = [];
+$recycleItems = [];
+$forumLogs = [];
+
+if (!empty($courseIds)) {
+    $ph = implode(',', array_fill(0, count($courseIds), '?'));
+
+    // 2. Grupos existentes en esos cursos
+    $stG = $mpdo->prepare("SELECT id, courseid, name FROM {$prefix}groups WHERE courseid IN ($ph)");
+    $stG->execute($courseIds);
+    foreach ($stG->fetchAll(PDO::FETCH_ASSOC) as $g) {
+        $groupsByCourse[(int)$g['courseid']][(int)$g['id']] = $g['name'];
+    }
+
+    // 3. Foros existentes en esos cursos
+    $stF = $mpdo->prepare("
+        SELECT f.id, f.course, f.type, f.name, cm.id as cmid, cm.visible as cm_visible, cm.groupmode, cm.deletioninprogress,
+               (SELECT COUNT(*) FROM {$prefix}forum_discussions d WHERE d.forum = f.id) as disc_count
+        FROM {$prefix}forum f
+        LEFT JOIN {$prefix}modules m ON m.name = 'forum'
+        LEFT JOIN {$prefix}course_modules cm ON cm.module = m.id AND cm.instance = f.id AND cm.course = f.course
+        WHERE f.course IN ($ph)
+        ORDER BY f.course ASC, f.id ASC
+    ");
+    $stF->execute($courseIds);
+    foreach ($stF->fetchAll(PDO::FETCH_ASSOC) as $f) {
+        $forumsByCourse[(int)$f['course']][] = $f;
+    }
+
+    // 4. Todos los temas de debate en esos cursos (incluso ocultos, expirados o con grupo borrado)
+    $stD = $mpdo->prepare("
+        SELECT d.id, d.course, d.forum, d.name, d.groupid, d.timestart, d.timeend, d.timemodified, d.userid,
+               f.name as forum_name, f.type as forum_type,
+               p.subject, p.message, p.created as post_created,
+               CONCAT(COALESCE(u.firstname,''), ' ', COALESCE(u.lastname,'')) as author_name
+        FROM {$prefix}forum_discussions d
+        LEFT JOIN {$prefix}forum f ON d.forum = f.id
+        LEFT JOIN {$prefix}forum_posts p ON p.id = d.firstpost
+        LEFT JOIN {$prefix}user u ON u.id = d.userid
+        WHERE d.course IN ($ph)
+        ORDER BY d.timemodified DESC
+    ");
+    $stD->execute($courseIds);
+    $discussions = $stD->fetchAll(PDO::FETCH_ASSOC);
+
+    // 5. Papelera de reciclaje de Moodle (si existe la tabla)
+    try {
+        $stR = $mpdo->prepare("SELECT id, courseid, name, timecreated FROM {$prefix}tool_recyclebin_course_items WHERE courseid IN ($ph) ORDER BY timecreated DESC");
+        $stR->execute($courseIds);
+        $recycleItems = $stR->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {}
+
+    // 6. Historial de eventos de foros (creados / borrados / movidos) en logstore_standard_log
+    try {
+        $stL = $mpdo->prepare("
+            SELECT l.id, l.courseid, l.eventname, l.action, l.target, l.objectid, l.timecreated, l.ip,
+                   CONCAT(COALESCE(u.firstname,''), ' ', COALESCE(u.lastname,'')) as actor_name
+            FROM {$prefix}logstore_standard_log l
+            LEFT JOIN {$prefix}user u ON u.id = l.userid
+            WHERE l.courseid IN ($ph)
+              AND l.component = 'mod_forum'
+              AND l.action IN ('created', 'deleted', 'updated', 'moved')
+            ORDER BY l.timecreated DESC
+            LIMIT 40
+        ");
+        $stL->execute($courseIds);
+        $forumLogs = $stL->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {}
+}
+
+$nowTs = time();
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Diagnóstico y Recuperación de Foros Moodle</title>
+    <link rel="stylesheet" href="css/main.css">
+    <style>
+        .diag-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 1.4rem; margin-bottom: 1.5rem; box-shadow: 0 2px 8px rgba(15,23,42,0.05); }
+        .diag-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+        .diag-table th { background: #f8fafc; padding: 9px 10px; text-align: left; border-bottom: 2px solid #e2e8f0; font-size: 0.75rem; text-transform: uppercase; color: #475569; }
+        .diag-table td { padding: 9px 10px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+        .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; }
+        .tag-ok { background: #dcfce7; color: #15803d; }
+        .tag-warn { background: #fef3c7; color: #b45309; }
+        .tag-err { background: #fee2e2; color: #b91c1c; }
+    </style>
+</head>
+<body>
+<div class="app-container">
+    <?php include 'includes/sidebar.php'; ?>
+    <main class="main-content">
+        <div class="page-header">
+            <div class="page-title">
+                <h1>Diagnóstico y Recuperación de Foros Moodle</h1>
+                <p>Localiza temas ocultos por grupo/fechas, foros duplicados, papelera de reciclaje o eventos de borrado.</p>
+            </div>
+        </div>
+
+        <?php if ($msgSuccess): ?>
+            <div style="background:#dcfce7;border:1px solid #86efac;color:#15803d;padding:12px 16px;border-radius:10px;margin-bottom:1rem;font-weight:700;">
+                ✓ <?= htmlspecialchars($msgSuccess) ?>
+            </div>
+        <?php endif; ?>
+        <?php if ($msgError): ?>
+            <div style="background:#fee2e2;border:1px solid #fca5a5;color:#b91c1c;padding:12px 16px;border-radius:10px;margin-bottom:1rem;font-weight:700;">
+                ⚠ <?= htmlspecialchars($msgError) ?>
+            </div>
+        <?php endif; ?>
+
+        <div class="diag-card">
+            <form method="GET" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <label style="font-weight:700;">Curso Moodle (código, nombre o ID):</label>
+                <input type="text" name="q" value="<?= htmlspecialchars($q) ?>" style="min-width:260px;" placeholder="Ej: ADGD251PO">
+                <button type="submit" class="btn-primary" style="padding:8px 16px;">Buscar en Moodle</button>
+            </form>
+        </div>
+
+        <?php if (empty($courses)): ?>
+            <div class="diag-card">No se encontraron cursos en Moodle para "<?= htmlspecialchars($q) ?>".</div>
+        <?php else: ?>
+            <div class="diag-card">
+                <h3 style="margin-top:0;">1. Cursos y Foros encontrados (<?= count($courses) ?>)</h3>
+                <?php foreach ($courses as $c): ?>
+                    <?php $cid = (int)$c['id']; $cForums = $forumsByCourse[$cid] ?? []; ?>
+                    <div style="margin-bottom:1rem;padding:12px;background:#f8fafc;border-radius:10px;border:1px solid #e2e8f0;">
+                        <strong>Curso ID <?= $cid ?>:</strong> <?= htmlspecialchars($c['shortname']) ?> — <?= htmlspecialchars($c['fullname']) ?>
+                        <span class="tag <?= $c['visible'] ? 'tag-ok' : 'tag-warn' ?>"><?= $c['visible'] ? 'Visible' : 'Oculto' ?></span>
+                        <div style="margin-top:8px;overflow-x:auto;">
+                            <table class="diag-table">
+                                <thead>
+                                    <tr><th>Forum ID</th><th>Nombre</th><th>Tipo</th><th>CMID</th><th>Modo grupo</th><th>Temas</th></tr>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ($cForums as $f): ?>
+                                        <tr>
+                                            <td>#<?= (int)$f['id'] ?></td>
+                                            <td><strong><?= htmlspecialchars($f['name']) ?></strong></td>
+                                            <td><?= htmlspecialchars($f['type']) ?></td>
+                                            <td><?= $f['cmid'] ? ('#' . (int)$f['cmid'] . ($f['cm_visible'] ? '' : ' (Oculto)')) : '<span class="tag tag-err">Huérfano</span>' ?></td>
+                                            <td><?= (int)$f['groupmode'] === 1 ? 'Grupos separados' : ((int)$f['groupmode'] === 2 ? 'Grupos visibles' : 'Sin grupos') ?></td>
+                                            <td><strong><?= (int)$f['disc_count'] ?></strong></td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+
+            <div class="diag-card">
+                <h3 style="margin-top:0;">2. Temas de debate encontrados en BD Moodle (<?= count($discussions) ?>)</h3>
+                <?php if (empty($discussions)): ?>
+                    <p style="color:#64748b;">No hay ningún registro en <code><?= htmlspecialchars($prefix) ?>forum_discussions</code> para estos cursos. Revisa la sección 3 (Papelera) y 4 (Historial de eventos) abajo.</p>
+                <?php else: ?>
+                    <div style="overflow-x:auto;">
+                        <table class="diag-table">
+                            <thead>
+                                <tr><th>ID</th><th>Curso / Foro</th><th>Asunto y Extracto</th><th>Autor / Fecha</th><th>Estado visibilidad</th><th>Recuperar</th></tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($discussions as $d): ?>
+                                    <?php
+                                    $cid = (int)$d['course'];
+                                    $gid = (int)$d['groupid'];
+                                    $issues = [];
+                                    if ($gid > 0 && empty($groupsByCourse[$cid][$gid])) {
+                                        $issues[] = "Grupo borrado (ID {$gid})";
+                                    } elseif ($gid > 0) {
+                                        $issues[] = "Solo grupo: " . $groupsByCourse[$cid][$gid];
+                                    }
+                                    if ((int)$d['timestart'] > $nowTs) $issues[] = "Programado futuro (" . date('d/m/Y H:i', (int)$d['timestart']) . ")";
+                                    if ((int)$d['timeend'] > 0 && (int)$d['timeend'] < $nowTs) $issues[] = "Expirado (" . date('d/m/Y H:i', (int)$d['timeend']) . ")";
+                                    $excerpt = trim(strip_tags((string)($d['message'] ?? '')));
+                                    if (mb_strlen($excerpt) > 160) $excerpt = mb_substr($excerpt, 0, 160) . '...';
+                                    ?>
+                                    <tr>
+                                        <td>#<?= (int)$d['id'] ?></td>
+                                        <td>Curso #<?= $cid ?><br><strong><?= htmlspecialchars($d['forum_name'] ?? ('Foro #' . $d['forum'])) ?></strong> (ID #<?= (int)$d['forum'] ?>)</td>
+                                        <td><strong><?= htmlspecialchars($d['name']) ?></strong><br><small style="color:#64748b;"><?= htmlspecialchars($excerpt) ?></small></td>
+                                        <td><?= htmlspecialchars(trim($d['author_name']) ?: 'UID ' . $d['userid']) ?><br><small><?= $d['post_created'] ? date('d/m/Y H:i', (int)$d['post_created']) : '-' ?></small></td>
+                                        <td>
+                                            <?php if (empty($issues)): ?>
+                                                <span class="tag tag-ok">Visible (Todos)</span>
+                                            <?php else: ?>
+                                                <?php foreach ($issues as $iss): ?>
+                                                    <div style="margin-bottom:3px;"><span class="tag tag-warn"><?= htmlspecialchars($iss) ?></span></div>
+                                                <?php endforeach; ?>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td>
+                                            <form method="POST" style="display:flex;flex-direction:column;gap:6px;">
+                                                <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
+                                                <input type="hidden" name="discussion_id" value="<?= (int)$d['id'] ?>">
+                                                <button type="submit" name="action" value="make_visible" class="btn-primary" style="padding:5px 10px;font-size:0.75rem;">Hacer visible para todos</button>
+                                                <?php if (!empty($forumsByCourse[$cid]) && count($forumsByCourse[$cid]) > 1): ?>
+                                                    <div style="display:flex;gap:4px;">
+                                                        <select name="target_forum_id" style="font-size:0.75rem;padding:4px;">
+                                                            <?php foreach ($forumsByCourse[$cid] as $tf): ?>
+                                                                <option value="<?= (int)$tf['id'] ?>">#<?= (int)$tf['id'] ?> <?= htmlspecialchars($tf['name']) ?></option>
+                                                            <?php endforeach; ?>
+                                                        </select>
+                                                        <button type="submit" name="action" value="move_to_forum" style="padding:4px 8px;font-size:0.75rem;border-radius:6px;border:1px solid #cbd5e1;cursor:pointer;">Mover</button>
+                                                    </div>
+                                                <?php endif; ?>
+                                            </form>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
+            </div>
+
+            <?php if (!empty($recycleItems)): ?>
+                <div class="diag-card" style="border-left:4px solid #f59e0b;">
+                    <h3 style="margin-top:0;">3. Papelera de reciclaje de Moodle (<?= count($recycleItems) ?> elementos)</h3>
+                    <p style="font-size:0.85rem;color:#475569;">Estos elementos fueron eliminados recientemente y pueden restaurarse desde Moodle → Curso → <strong>Más → Papelera de reciclaje</strong>:</p>
+                    <table class="diag-table">
+                        <thead><tr><th>ID</th><th>Curso</th><th>Elemento eliminado</th><th>Fecha eliminación</th></tr></thead>
+                        <tbody>
+                            <?php foreach ($recycleItems as $ri): ?>
+                                <tr>
+                                    <td>#<?= (int)$ri['id'] ?></td>
+                                    <td>Curso #<?= (int)$ri['courseid'] ?></td>
+                                    <td><strong><?= htmlspecialchars($ri['name']) ?></strong></td>
+                                    <td><?= date('d/m/Y H:i', (int)$ri['timecreated']) ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            <?php endif; ?>
+
+            <div class="diag-card">
+                <h3 style="margin-top:0;">4. Historial de actividad en Foros (qué pasó, quién y cuándo)</h3>
+                <?php if (empty($forumLogs)): ?>
+                    <p style="color:#64748b;">No hay eventos de creación/borrado/modificación de foros registrados en estos cursos.</p>
+                <?php else: ?>
+                    <div style="overflow-x:auto;">
+                        <table class="diag-table">
+                            <thead><tr><th>Fecha y hora</th><th>Curso</th><th>Usuario</th><th>Acción</th><th>Objetivo</th><th>ID</th><th>IP</th></tr></thead>
+                            <tbody>
+                                <?php foreach ($forumLogs as $fl): ?>
+                                    <tr>
+                                        <td style="white-space:nowrap;"><?= date('d/m/Y H:i:s', (int)$fl['timecreated']) ?></td>
+                                        <td>#<?= (int)$fl['courseid'] ?></td>
+                                        <td><strong><?= htmlspecialchars(trim($fl['actor_name']) ?: '-') ?></strong></td>
+                                        <td><span class="tag <?= $fl['action'] === 'deleted' ? 'tag-err' : ($fl['action'] === 'created' ? 'tag-ok' : 'tag-warn') ?>"><?= htmlspecialchars($fl['action']) ?></span></td>
+                                        <td><?= htmlspecialchars($fl['target']) ?></td>
+                                        <td>#<?= (int)$fl['objectid'] ?></td>
+                                        <td><span class="ip-code"><?= htmlspecialchars($fl['ip'] ?? '-') ?></span></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
+            </div>
+        <?php endif; ?>
+    </main>
+</div>
+</body>
+</html>
