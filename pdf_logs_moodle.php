@@ -1,5 +1,7 @@
 <?php
 // pdf_logs_moodle.php - Exportación de Registros de Moodle (formato Informes -> Registros)
+@set_time_limit(300);
+@ini_set('memory_limit', '512M');
 require_once 'includes/auth.php';
 require_once 'includes/config.php';
 require_once 'includes/moodle_db.php';
@@ -188,7 +190,6 @@ $sqlLogs = "
 ";
 $stmtLogs = $mpdo->prepare($sqlLogs);
 $stmtLogs->execute([$courseid, $userid]);
-$logs = $stmtLogs->fetchAll(PDO::FETCH_ASSOC);
 
 function log_pdf_txt($str) {
     if ($str === null || $str === '') return '';
@@ -389,15 +390,18 @@ $pdf->SetAutoPageBreak(true, 15);
 $pdf->AddPage();
 $pdf->SetFont('Times', '', 8);
 
-foreach ($logs as $l) {
+$userFullNamePdf = log_pdf_txt($userFullName);
+$courseCtxPdf = log_pdf_txt('Curso: ' . $course['fullname']);
+
+while ($l = $stmtLogs->fetch(PDO::FETCH_ASSOC)) {
     $horaStr = date('j/n/y,', $l['timecreated']) . "\n" . date('H:i:s', $l['timecreated']);
     $afectado = trim($l['related_fullname']);
     if ($afectado === '') $afectado = '-';
 
     if ((int)$l['contextlevel'] === 70 && !empty($l['modname'])) {
-        $ctxStr = map_mod_label_es($l['modname']) . ': ' . ($l['mod_title'] ?: 'Actividad');
+        $ctxPdf = log_pdf_txt(map_mod_label_es($l['modname']) . ': ' . ($l['mod_title'] ?: 'Actividad'));
     } else {
-        $ctxStr = 'Curso: ' . $course['fullname'];
+        $ctxPdf = $courseCtxPdf;
     }
 
     $compStr = map_component_es($l['component']);
@@ -407,15 +411,15 @@ foreach ($logs as $l) {
     $ipStr   = $l['ip'] ?: '';
 
     $cells = [
-        log_pdf_txt($horaStr),
-        log_pdf_txt($userFullName),
+        $horaStr,
+        $userFullNamePdf,
         log_pdf_txt($afectado),
-        log_pdf_txt($ctxStr),
+        $ctxPdf,
         log_pdf_txt($compStr),
         log_pdf_txt($evStr),
         log_pdf_txt($descStr),
         log_pdf_txt($origStr),
-        log_pdf_txt($ipStr)
+        $ipStr
     ];
 
     $maxLines = 1;
