@@ -148,6 +148,11 @@ if (!$grupo) {
                     </a>
                 </li>
                 <li><a href="word_planificacion_evaluacion.php?grupo_id=<?= $grupo_id ?>">Planificación de la evaluación</a></li>
+                <li>
+                    <a href="pdf_contenidos_herramientas_informes.php?grupo_id=<?= $grupo_id ?>" target="_blank" style="font-weight: 800; color: #dc2626;">
+                        <i class="fas fa-file-pdf"></i> Contenidos, herramientas e informes (PDF)
+                    </a>
+                </li>
                 <li><a href="word_justificante_comunicacion.php?grupo_id=<?= $grupo_id ?>">Justificante de comunicación con la administración sobre la preselección de desempleados</a></li>
                 <li><a href="word_cumplimiento_requisitos.php?grupo_id=<?= $grupo_id ?>">Cumplimiento de los requisitos de acceso de los alumnos</a></li>
                 <li><a href="word_criterios_seleccion.php?grupo_id=<?= $grupo_id ?>">Criterios para la selección de participantes en funcion de requisitos de formación</a></li>
