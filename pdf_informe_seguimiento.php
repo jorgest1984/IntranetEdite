@@ -149,20 +149,20 @@ try {
             $courseDuration = $total_horas_curso > 0 ? $total_horas_curso : 50;
 
             $updateSyncStmt = $pdo->prepare("UPDATE matriculas SET 
-                                            moodle_first_access = ?, 
-                                            moodle_last_access = ?, 
-                                            moodle_connected_time = ?, 
-                                            moodle_progress = ?, 
-                                            moodle_m1_completed = ?,
-                                            moodle_m2_completed = ?,
-                                            moodle_m3_completed = ?,
-                                            moodle_e1_completed = ?,
-                                            moodle_e2_completed = ?,
-                                            moodle_e3_completed = ?,
-                                            moodle_e1_grade = ?,
-                                            moodle_e2_grade = ?,
-                                            moodle_e3_grade = ?,
-                                            moodle_final_grade = ?,
+                                            moodle_first_access = CASE WHEN moodle_first_access IS NULL THEN ? WHEN ? IS NULL THEN moodle_first_access ELSE LEAST(moodle_first_access, ?) END, 
+                                            moodle_last_access = CASE WHEN moodle_last_access IS NULL THEN ? WHEN ? IS NULL THEN moodle_last_access ELSE GREATEST(moodle_last_access, ?) END, 
+                                            moodle_connected_time = GREATEST(COALESCE(moodle_connected_time, 0), ?), 
+                                            moodle_progress = GREATEST(COALESCE(moodle_progress, 0), ?), 
+                                            moodle_m1_completed = GREATEST(COALESCE(moodle_m1_completed, 0), ?),
+                                            moodle_m2_completed = GREATEST(COALESCE(moodle_m2_completed, 0), ?),
+                                            moodle_m3_completed = GREATEST(COALESCE(moodle_m3_completed, 0), ?),
+                                            moodle_e1_completed = GREATEST(COALESCE(moodle_e1_completed, 0), ?),
+                                            moodle_e2_completed = GREATEST(COALESCE(moodle_e2_completed, 0), ?),
+                                            moodle_e3_completed = GREATEST(COALESCE(moodle_e3_completed, 0), ?),
+                                            moodle_e1_grade = COALESCE(?, moodle_e1_grade),
+                                            moodle_e2_grade = COALESCE(?, moodle_e2_grade),
+                                            moodle_e3_grade = COALESCE(?, moodle_e3_grade),
+                                            moodle_final_grade = COALESCE(?, moodle_final_grade),
                                             moodle_aptitud = ?,
                                             moodle_last_sync = NOW() 
                                          WHERE id = ?");
@@ -172,11 +172,11 @@ try {
                     $matId = $matriculaMap[$mUserid];
                     $connectedSeconds = (int)$data['connected_seconds'];
                     $connectedHours = $connectedSeconds / 3600;
-                    $progressPercent = min(100, max(0, round(($connectedHours / $courseDuration) * 100, 2)));
+                    $progressPercent = max(0, round(($connectedHours / $courseDuration) * 100, 2));
 
                     $updateSyncStmt->execute([
-                        $data['first_access'],
-                        $data['last_access'],
+                        $data['first_access'], $data['first_access'], $data['first_access'],
+                        $data['last_access'], $data['last_access'], $data['last_access'],
                         $connectedSeconds,
                         $progressPercent,
                         (int)$data['m1_completed'],

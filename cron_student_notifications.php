@@ -131,14 +131,30 @@ try {
                             $last_acc = $stats[$muid]['last_access'];
                             $conn_time = $stats[$muid]['connected_seconds'];
                             
-                            // Actualizar localmente
-                            $stmtUpd = $pdo->prepare("UPDATE matriculas SET moodle_first_access = ?, moodle_last_access = ?, moodle_connected_time = ?, moodle_last_sync = NOW() WHERE id = ?");
-                            $stmtUpd->execute([$first_acc, $last_acc, $conn_time, $al['matricula_id']]);
+                            // Actualizar localmente (nunca reducir el tiempo acumulado ni perder accesos anteriores)
+                            $stmtUpd = $pdo->prepare("
+                                UPDATE matriculas SET
+                                    moodle_first_access = CASE WHEN moodle_first_access IS NULL THEN ? WHEN ? IS NULL THEN moodle_first_access ELSE LEAST(moodle_first_access, ?) END,
+                                    moodle_last_access = CASE WHEN moodle_last_access IS NULL THEN ? WHEN ? IS NULL THEN moodle_last_access ELSE GREATEST(moodle_last_access, ?) END,
+                                    moodle_connected_time = GREATEST(COALESCE(moodle_connected_time, 0), ?),
+                                    moodle_last_sync = NOW()
+                                WHERE id = ?
+                            ");
+                            $stmtUpd->execute([
+                                $first_acc, $first_acc, $first_acc,
+                                $last_acc, $last_acc, $last_acc,
+                                (int)$conn_time,
+                                $al['matricula_id']
+                            ]);
                             
-                            // Actualizar en el array
-                            $al['moodle_first_access'] = $first_acc;
-                            $al['moodle_last_access'] = $last_acc;
-                            $al['moodle_connected_time'] = $conn_time;
+                            // Actualizar en el array conservando el máximo
+                            if (empty($al['moodle_first_access']) || (!empty($first_acc) && $first_acc < $al['moodle_first_access'])) {
+                                $al['moodle_first_access'] = $first_acc;
+                            }
+                            if (empty($al['moodle_last_access']) || (!empty($last_acc) && $last_acc > $al['moodle_last_access'])) {
+                                $al['moodle_last_access'] = $last_acc;
+                            }
+                            $al['moodle_connected_time'] = max((int)($al['moodle_connected_time'] ?? 0), (int)$conn_time);
                         }
                     }
                     unset($al);
