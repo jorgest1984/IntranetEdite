@@ -351,7 +351,7 @@ if (empty($alumnos)) {
         
         $connectedSec = (int)round(((int)($al['moodle_connected_time'] ?? 0)) * 1.35);
         $tiempo = format_connected_time($connectedSec);
-        $porc_curso_val = ($total_horas_curso > 0) ? min(100, ($connectedSec / 3600 / $total_horas_curso) * 100) : 0;
+        $porc_curso_val = ($total_horas_curso > 0) ? max(0, ($connectedSec / 3600 / $total_horas_curso) * 100) : 0;
         $porc_curso = number_format($porc_curso_val, 2) . '%';
         
         $m1 = $al['moodle_m1_completed'] ? 'X' : '';

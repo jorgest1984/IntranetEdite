@@ -2588,10 +2588,11 @@ try {
                                         $iniciales = strtoupper(substr($al['nombre'], 0, 1) . substr($al['primer_apellido'], 0, 1));
                                         $avatar_class = $avatars[$idx % count($avatars)];
                                         
-                                        // % Curso calculado por horas conectadas / duración del curso
+                                        // % Curso calculado por horas conectadas / duración del curso (sin tope artificial al 100%)
                                         $af_duracion_hrs = (!empty($accion['duracion']) && (float)$accion['duracion'] > 0) ? (float)$accion['duracion'] : 50;
                                         $conn_hrs = ((int)($al['moodle_connected_time'] ?? 0)) / 3600;
-                                        $curso_pct = min(100, max(0, round(($conn_hrs / $af_duracion_hrs) * 100, 1)));
+                                        $curso_pct = max(0, round(($conn_hrs / $af_duracion_hrs) * 100, 1));
+                                        $curso_bar_w = min(100, $curso_pct);
                                         $p_color = '#ef4444'; // Red
                                         if ($curso_pct >= 80) $p_color = '#10b981'; // Green
                                         elseif ($curso_pct >= 40) $p_color = '#f59e0b'; // Amber
@@ -2629,7 +2630,7 @@ try {
                                             <td>
                                                 <div class="progress-container">
                                                     <div class="progress-bar-wrapper">
-                                                        <div class="progress-bar-fill" style="width: <?= $curso_pct ?>%; background-color: <?= $p_color ?>;"></div>
+                                                        <div class="progress-bar-fill" style="width: <?= $curso_bar_w ?>%; background-color: <?= $p_color ?>;"></div>
                                                     </div>
                                                     <span class="progress-text"><?= $curso_pct ?>%</span>
                                                 </div>
