@@ -244,7 +244,9 @@ try {
         }
         $cleanDni = !empty($alumno['dni']) ? strtolower(trim(str_replace([' ', '-', '.'], '', $alumno['dni']))) : '';
         $username = !empty($alumno['plat_usuario']) ? $alumno['plat_usuario'] : (!empty($cleanDni) ? $cleanDni : strtolower(explode('@', $alumno['email'])[0]));
-        $password = !empty($alumno['plat_clave']) ? $alumno['plat_clave'] : (!empty($cleanDni) ? ('Edite' . str_replace(['-', '.', ' '], '', $alumno['dni']) . '!') : 'Efp2026!');
+        $username = preg_replace('/[^a-z0-9_.-]/', '', strtolower($username));
+        $rawPassword = !empty($alumno['plat_clave']) ? $alumno['plat_clave'] : (!empty($cleanDni) ? ('Edite' . str_replace(['-', '.', ' '], '', $alumno['dni']) . '!') : 'Efp2026!');
+        $password = MoodleAPI::ensureStrongPassword($rawPassword, $cleanDni ?: $username);
 
         $userData = [
             'firstname' => $alumno['nombre'],

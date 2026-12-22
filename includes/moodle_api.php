@@ -338,22 +338,32 @@ class MoodleAPI {
                     if ($row = $stmt->fetch(PDO::FETCH_ASSOC)) return $row;
                 }
 
-                // 2. Buscar por Nombre + Apellidos
+                // 2. Buscar por Nombre + Apellidos EXACTO solo si no hay conflicto de DNI ni email
                 if (!empty($fullname)) {
-                    $parts = explode(' ', trim($fullname));
-                    if (count($parts) >= 2) {
-                        $fn = strtolower($parts[0]);
-                        $ln = strtolower(implode(' ', array_slice($parts, 1)));
+                    $cleanFull = preg_replace('/\s+/', ' ', mb_strtolower(trim($fullname), 'UTF-8'));
+                    if (strpos($cleanFull, ' ') !== false) {
                         $stmt = $mpdo->prepare("
-                            SELECT u.id, u.username, u.firstname, u.lastname, u.email,
+                            SELECT u.id, u.username, u.firstname, u.lastname, u.email, u.idnumber,
                                    (SELECT COUNT(*) FROM {$prefix}user_enrolments ue WHERE ue.userid = u.id) as enrol_count
                             FROM {$prefix}user u
-                            WHERE LOWER(u.firstname) LIKE ? AND LOWER(u.lastname) LIKE ? AND u.deleted = 0
+                            WHERE LOWER(TRIM(CONCAT(u.firstname, ' ', u.lastname))) = ? AND u.deleted = 0
                             ORDER BY enrol_count DESC, u.lastaccess DESC, u.id DESC
-                            LIMIT 1
+                            LIMIT 5
                         ");
-                        $stmt->execute(["%$fn%", "%$ln%"]);
-                        if ($row = $stmt->fetch(PDO::FETCH_ASSOC)) return $row;
+                        $stmt->execute([$cleanFull]);
+                        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $cand) {
+                            $candEmail = strtolower(trim((string)($cand['email'] ?? '')));
+                            $candUser  = strtolower(trim((string)($cand['username'] ?? '')));
+                            $candIdNum = strtolower(trim((string)($cand['idnumber'] ?? '')));
+                            // Nunca solapar con otro alumno que tenga distinto email o distinto DNI
+                            if ($cleanEmail !== '' && $candEmail !== '' && $candEmail !== $cleanEmail) {
+                                continue;
+                            }
+                            if ($cleanDni !== '' && $candUser !== '' && $candUser !== $cleanDni && $candIdNum !== $cleanDni) {
+                                continue;
+                            }
+                            return $cand;
+                        }
                     }
                 }
             } catch (Exception $e) {}
@@ -1373,11 +1383,11 @@ class MoodleAPI {
         $email = strtolower(trim($userData['email'] ?? ''));
         $username = strtolower(trim($userData['username'] ?? ''));
 
-        // 1. Buscar si ya existe en Moodle de forma exhaustiva (email, username, DNI, nombre)
+        // 1. Buscar si ya existe en Moodle estrictamente por email, username o DNI (sin solapamiento por nombre)
         $fname = !empty($userData['firstname']) ? $userData['firstname'] : '';
         $lname = !empty($userData['lastname']) ? $userData['lastname'] : '';
         $dni = !empty($userData['dni']) ? $userData['dni'] : '';
-        $foundUser = $this->findUserByAny($email, $username, $dni, trim($fname . ' ' . $lname));
+        $foundUser = $this->findUserByAny($email, $username, $dni, '');
 
         if (!empty($foundUser) && isset($foundUser['id'])) {
             $moodleUserId = (int)$foundUser['id'];

@@ -56,16 +56,35 @@ try {
 
     $cleanDni = !empty($matricula['dni']) ? strtolower(trim(str_replace([' ', '-', '.'], '', $matricula['dni']))) : '';
     $username = !empty($matricula['plat_usuario']) ? $matricula['plat_usuario'] : (!empty($cleanDni) ? $cleanDni : strtolower(explode('@', $email)[0]));
-    $password = !empty($matricula['plat_clave']) ? $matricula['plat_clave'] : (!empty($cleanDni) ? ('Edite' . str_replace(['-', '.', ' '], '', $matricula['dni']) . '!') : 'Efp2026!');
+    $rawPassword = !empty($matricula['plat_clave']) ? $matricula['plat_clave'] : (!empty($cleanDni) ? ('Edite' . str_replace(['-', '.', ' '], '', $matricula['dni']) . '!') : 'Efp2026!');
+    $password = MoodleAPI::ensureStrongPassword($rawPassword, $cleanDni ?: $username);
     $username = preg_replace('/[^a-z0-9_.-]/', '', strtolower($username));
 
-    // 2. Buscar o crear usuario en Moodle
+    // 2. Verificar que el moodle_user_id local (si existe) realmente pertenece a este alumno y no a otro solapado
+    if (!empty($muid)) {
+        try {
+            $existingM = $moodle->getUsersByField('id', [(int)$muid]);
+            if (!empty($existingM['users'][0])) {
+                $mRow = $existingM['users'][0];
+                $mEmail = strtolower(trim((string)($mRow['email'] ?? '')));
+                $mUser  = strtolower(trim((string)($mRow['username'] ?? '')));
+                $emailDiff = ($email !== '' && $mEmail !== '' && $mEmail !== strtolower($email));
+                $dniDiff   = ($cleanDni !== '' && $mUser !== '' && $mUser !== $cleanDni && $mUser !== $username);
+                if ($emailDiff && $dniDiff) {
+                    // Solapamiento detectado (ej. distinto email y distinto DNI): desvincular para buscar/crear su cuenta real
+                    $muid = 0;
+                }
+            } else {
+                $muid = 0;
+            }
+        } catch (Exception $e) {}
+    }
+
+    // 2B. Buscar o crear usuario en Moodle estrictamente por email, username o DNI (nunca por nombre parcial)
     $was_created = false;
-    
-    // Si no tenemos moodle_user_id localmente o es distinto, lo buscamos en Moodle por email, username, DNI o nombre
     if (empty($muid)) {
         try {
-            $foundMUser = $moodle->findUserByAny($email, $username, $cleanDni, $firstname . ' ' . $lastname);
+            $foundMUser = $moodle->findUserByAny($email, $username, $cleanDni, '');
             if (!empty($foundMUser['id'])) {
                 $muid = (int)$foundMUser['id'];
             }
