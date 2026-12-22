@@ -73,6 +73,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['action'])) {
             if ($postRow && !$checkUser($postRow['userid'])) {
                 $mpdo->prepare("UPDATE {$prefix}forum_posts SET userid = ? WHERE id = ?")->execute([$validUserId, $firstPostId]);
             }
+            if ($firstPostId > 0) {
+                // Asegurar que el primer post no esté marcado como deleted/privado ni tenga parent != 0
+                try {
+                    $mpdo->prepare("UPDATE {$prefix}forum_posts SET parent = 0, privatereplyto = 0, deleted = 0 WHERE id = ?")->execute([$firstPostId]);
+                } catch (Throwable $eP) {
+                    try {
+                        $mpdo->prepare("UPDATE {$prefix}forum_posts SET parent = 0 WHERE id = ?")->execute([$firstPostId]);
+                    } catch (Throwable $eP2) {}
+                }
+            }
 
             $stUpd = $mpdo->prepare("
                 UPDATE {$prefix}forum_discussions
@@ -97,16 +107,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['action'])) {
             $repairDiscussion($discId, -1, $targetForumId);
             $msgSuccess = "Tema #{$discId} movido al foro #{$targetForumId} y visible para todos los participantes.";
         } elseif ($action === 'fix_forum_all' && $targetForumId > 0) {
-            // Desactivar "Grupos separados" en este foro (groupmode = 0) y reparar TODOS sus temas
+            // Desactivar groupmodeforce en el curso (si estaba forzado) para que este foro pueda ir en "Sin grupos",
+            // poner este foro en groupmode = 0 y reparar TODOS sus temas.
             $stF = $mpdo->prepare("SELECT id, course FROM {$prefix}forum WHERE id = ? LIMIT 1");
             $stF->execute([$targetForumId]);
             $fRow = $stF->fetch(PDO::FETCH_ASSOC);
             if ($fRow) {
                 $cidF = (int)$fRow['course'];
+                // 1. Quitar groupmodeforce a nivel de curso (manteniendo el groupmode propio de los demás módulos intacto)
+                $mpdo->prepare("UPDATE {$prefix}course SET groupmodeforce = 0, cacherev = cacherev + 1 WHERE id = ?")->execute([$cidF]);
+                // 2. Poner este foro concreto en Sin grupos + visible
                 $mpdo->prepare("
                     UPDATE {$prefix}course_modules cm
                     JOIN {$prefix}modules m ON cm.module = m.id
-                    SET cm.groupmode = 0, cm.groupingid = 0, cm.visible = 1
+                    SET cm.groupmode = 0, cm.groupingid = 0, cm.visible = 1, cm.deletioninprogress = 0
                     WHERE m.name = 'forum' AND cm.instance = ? AND cm.course = ?
                 ")->execute([$targetForumId, $cidF]);
 
@@ -118,9 +132,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['action'])) {
                     $repairedCount++;
                 }
                 $mpdo->prepare("UPDATE {$prefix}course SET cacherev = cacherev + 1 WHERE id = ?")->execute([$cidF]);
-                $msgSuccess = "Foro #{$targetForumId} cambiado a 'Sin grupos' (visible para todos), caché de Moodle refrescada y {$repairedCount} tema(s) reparados.";
+                $msgSuccess = "Foro #{$targetForumId} cambiado a 'Sin grupos' (desactivado groupmodeforce del curso), caché refrescada y {$repairedCount} tema(s) reparados. Recarga Moodle ahora.";
             } else {
                 $msgError = "No se encontró el foro #{$targetForumId}.";
+            }
+        } elseif ($action === 'assign_forum_group' && $targetForumId > 0 && $targetGroupId > 0) {
+            // Asignar TODOS los temas del foro al grupo seleccionado (ej. GRUPO-1)
+            $stF = $mpdo->prepare("SELECT id, course FROM {$prefix}forum WHERE id = ? LIMIT 1");
+            $stF->execute([$targetForumId]);
+            $fRow = $stF->fetch(PDO::FETCH_ASSOC);
+            if ($fRow) {
+                $cidF = (int)$fRow['course'];
+                $stAllD = $mpdo->prepare("SELECT id FROM {$prefix}forum_discussions WHERE forum = ?");
+                $stAllD->execute([$targetForumId]);
+                $repairedCount = 0;
+                foreach ($stAllD->fetchAll(PDO::FETCH_COLUMN) as $didItem) {
+                    $repairDiscussion((int)$didItem, $targetGroupId, $targetForumId);
+                    $repairedCount++;
+                }
+                $mpdo->prepare("UPDATE {$prefix}course SET cacherev = cacherev + 1 WHERE id = ?")->execute([$cidF]);
+                $msgSuccess = "Todos los temas ({$repairedCount}) del foro #{$targetForumId} asignados al grupo ID {$targetGroupId} y reparados.";
             }
         }
     } catch (Throwable $ex) {
@@ -133,7 +164,7 @@ $courses = [];
 if ($q !== '') {
     $like = '%' . $q . '%';
     $stC = $mpdo->prepare("
-        SELECT id, shortname, fullname, idnumber, visible, startdate, enddate
+        SELECT id, shortname, fullname, idnumber, visible, startdate, enddate, groupmode, groupmodeforce
         FROM {$prefix}course
         WHERE shortname LIKE ? OR fullname LIKE ? OR idnumber LIKE ? OR id = ?
         ORDER BY id DESC
@@ -278,6 +309,9 @@ $nowTs = time();
                     <div style="margin-bottom:1rem;padding:12px;background:#f8fafc;border-radius:10px;border:1px solid #e2e8f0;">
                         <strong>Curso ID <?= $cid ?>:</strong> <?= htmlspecialchars($c['shortname']) ?> — <?= htmlspecialchars($c['fullname']) ?>
                         <span class="tag <?= $c['visible'] ? 'tag-ok' : 'tag-warn' ?>"><?= $c['visible'] ? 'Visible' : 'Oculto' ?></span>
+                        <?php if (!empty($c['groupmodeforce'])): ?>
+                            <span class="tag tag-err">Modo grupo FORZADO en el curso (groupmodeforce=1)</span>
+                        <?php endif; ?>
                         <div style="margin-top:8px;overflow-x:auto;">
                             <table class="diag-table">
                                 <thead>
@@ -294,11 +328,25 @@ $nowTs = time();
                                             <td><strong><?= (int)$f['disc_count'] ?></strong></td>
                                             <td>
                                                 <?php if ((int)$f['disc_count'] > 0): ?>
-                                                <form method="POST" style="margin:0;">
-                                                    <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
-                                                    <input type="hidden" name="target_forum_id" value="<?= (int)$f['id'] ?>">
-                                                    <button type="submit" name="action" value="fix_forum_all" class="btn-primary" style="padding:5px 10px;font-size:0.74rem;" onclick="return confirm('Esto pondrá el foro en modo Sin grupos y reparará todos sus temas para que sean visibles inmediatamente. ¿Continuar?');">Reparar foro y mostrar temas</button>
-                                                </form>
+                                                <div style="display:flex;flex-direction:column;gap:5px;">
+                                                    <form method="POST" style="margin:0;">
+                                                        <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
+                                                        <input type="hidden" name="target_forum_id" value="<?= (int)$f['id'] ?>">
+                                                        <button type="submit" name="action" value="fix_forum_all" class="btn-primary" style="padding:5px 10px;font-size:0.74rem;" onclick="return confirm('Esto desactivará el forzado de grupos del curso, pondrá este foro en Sin grupos y reparará todos sus temas para que sean visibles inmediatamente. ¿Continuar?');">Reparar foro y mostrar temas</button>
+                                                    </form>
+                                                    <?php if (!empty($groupsByCourse[$cid])): ?>
+                                                    <form method="POST" style="margin:0;display:flex;gap:4px;">
+                                                        <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
+                                                        <input type="hidden" name="target_forum_id" value="<?= (int)$f['id'] ?>">
+                                                        <select name="target_group_id" style="font-size:0.72rem;padding:3px;">
+                                                            <?php foreach ($groupsByCourse[$cid] as $gIdOpt => $gNameOpt): ?>
+                                                                <option value="<?= (int)$gIdOpt ?>"><?= htmlspecialchars($gNameOpt) ?></option>
+                                                            <?php endforeach; ?>
+                                                        </select>
+                                                        <button type="submit" name="action" value="assign_forum_group" style="padding:3px 7px;font-size:0.72rem;border-radius:6px;border:1px solid #cbd5e1;cursor:pointer;">Asignar todos</button>
+                                                    </form>
+                                                    <?php endif; ?>
+                                                </div>
                                                 <?php else: ?>
                                                     <span style="color:#94a3b8;font-size:0.75rem;">—</span>
                                                 <?php endif; ?>
