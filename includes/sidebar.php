@@ -343,9 +343,9 @@ $current_page = basename($_SERVER['PHP_SELF']);
             </a>
         </li>
         <li>
-            <a href="recuperar_foros_moodle.php" class="<?= $current_page == 'recuperar_foros_moodle.php' ? 'active' : '' ?>">
-                <svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-3 10h-4v4h-2v-4H7v-2h4V6h2v4h4v2z"/></svg>
-                Recuperar Foros Moodle
+            <a href="centro_rescate.php" class="<?= in_array($current_page, ['centro_rescate.php', 'recuperar_foros_moodle.php', 'reparar_alumno_moodle.php']) ? 'active' : '' ?>">
+                <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-7C10.62 9.5 9.5 10.62 9.5 12s1.12 2.5 2.5 2.5 2.5-1.12 2.5-2.5S13.38 9.5 12 9.5zm-6.36 1.5H3.1c.24-2.16 1.24-4.09 2.75-5.48l1.8 1.8C6.63 8.33 5.91 9.6 5.64 11zm12.72 0c-.27-1.4-.99-2.67-2.01-3.68l1.8-1.8c1.51 1.39 2.51 3.32 2.75 5.48h-2.54zM5.64 13c.27 1.4.99 2.67 2.01 3.68l-1.8 1.8c-1.51-1.39-2.51-3.32-2.75-5.48h2.54zm12.72 0h2.54c-.24 2.16-1.24 4.09-2.75 5.48l-1.8-1.8c1.02-1.01 1.74-2.28 2.01-3.68z"/></svg>
+                Centro de Rescate
             </a>
         </li>
         <li>
