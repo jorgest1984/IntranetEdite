@@ -458,12 +458,35 @@ class MoodleAPI {
                 $mpdo = $moodleDb->getPDO();
                 $prefix = $moodleDb->getTablePrefix();
 
-                // Comprobar si ya existe por username o email
-                $stmtCheck = $mpdo->prepare("SELECT id, username FROM {$prefix}user WHERE username = ? OR email = ? LIMIT 1");
-                $stmtCheck->execute([$username, $email]);
-                $existing = $stmtCheck->fetch();
+                // Comprobar si ya existe un usuario ACTIVO (deleted = 0) por username (DNI)
+                $stmtCheck = $mpdo->prepare("SELECT id, username, email, firstname, lastname FROM {$prefix}user WHERE LOWER(username) = ? AND deleted = 0 LIMIT 1");
+                $stmtCheck->execute([$username]);
+                $existing = $stmtCheck->fetch(PDO::FETCH_ASSOC);
                 if ($existing) {
                     return [['id' => (int)$existing['id'], 'username' => $existing['username']]];
+                }
+
+                // Si el email no está vacío, solo reutilizar por email si NO pertenece a otra persona con otro DNI/username
+                if ($email !== '') {
+                    $stmtCheckEm = $mpdo->prepare("SELECT id, username, email, firstname, lastname FROM {$prefix}user WHERE LOWER(email) = ? AND deleted = 0 LIMIT 1");
+                    $stmtCheckEm->execute([$email]);
+                    $existingEm = $stmtCheckEm->fetch(PDO::FETCH_ASSOC);
+                    if ($existingEm) {
+                        $exUser = strtolower(trim((string)$existingEm['username']));
+                        $exFull = mb_strtolower(trim($existingEm['firstname'] . ' ' . $existingEm['lastname']), 'UTF-8');
+                        $reqFull = mb_strtolower(trim($firstname . ' ' . $lastname), 'UTF-8');
+                        // Si es la misma persona o mismo username, reutilizar; si es otra persona distinta (email compartido de empresa), crear cuenta propia con su DNI como username
+                        if ($exUser === $username || $exFull === $reqFull) {
+                            return [['id' => (int)$existingEm['id'], 'username' => $existingEm['username']]];
+                        }
+                    }
+                }
+
+                // Si existe un usuario borrado (deleted = 1) con exactamente ese username, evitar colisión de clave única (mnethostid, username)
+                $stmtDel = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE LOWER(username) = ? AND deleted = 1 LIMIT 1");
+                $stmtDel->execute([$username]);
+                if ($delRow = $stmtDel->fetch(PDO::FETCH_ASSOC)) {
+                    $mpdo->prepare("UPDATE {$prefix}user SET username = CONCAT(username, '.del.', id) WHERE id = ?")->execute([(int)$delRow['id']]);
                 }
 
                 // Obtener columnas reales de la tabla user en esta versión de Moodle
@@ -1383,11 +1406,26 @@ class MoodleAPI {
         $email = strtolower(trim($userData['email'] ?? ''));
         $username = strtolower(trim($userData['username'] ?? ''));
 
-        // 1. Buscar si ya existe en Moodle estrictamente por email, username o DNI (sin solapamiento por nombre)
+        // 1. Buscar si ya existe en Moodle estrictamente por username/DNI primero, y por email solo si no es otra persona
         $fname = !empty($userData['firstname']) ? $userData['firstname'] : '';
         $lname = !empty($userData['lastname']) ? $userData['lastname'] : '';
         $dni = !empty($userData['dni']) ? $userData['dni'] : '';
-        $foundUser = $this->findUserByAny($email, $username, $dni, '');
+        $cleanDni = strtolower(trim(str_replace([' ', '-', '.'], '', $dni)));
+
+        // Primero buscar por username o DNI (identificador único de la persona)
+        $foundUser = $this->findUserByAny('', $username, $cleanDni, '');
+        if (!$foundUser && $email !== '') {
+            $candEmailUser = $this->findUserByAny($email, '', '', '');
+            if (!empty($candEmailUser['id'])) {
+                $candUser = strtolower(trim((string)($candEmailUser['username'] ?? '')));
+                $candFull = mb_strtolower(trim(($candEmailUser['firstname'] ?? '') . ' ' . ($candEmailUser['lastname'] ?? '')), 'UTF-8');
+                $reqFull  = mb_strtolower(trim($fname . ' ' . $lname), 'UTF-8');
+                // Solo aceptar coincidencia por email si coincide el nombre o si no hay conflicto con otro DNI distinto
+                if ($candFull === $reqFull || ($cleanDni === '' && $username === '') || $candUser === $cleanDni || $candUser === $username) {
+                    $foundUser = $candEmailUser;
+                }
+            }
+        }
 
         if (!empty($foundUser) && isset($foundUser['id'])) {
             $moodleUserId = (int)$foundUser['id'];

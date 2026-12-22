@@ -243,7 +243,17 @@ try {
             $lastname = !empty($alumno['apellidos']) ? trim($alumno['apellidos']) : 'Sin apellidos';
         }
         $cleanDni = !empty($alumno['dni']) ? strtolower(trim(str_replace([' ', '-', '.'], '', $alumno['dni']))) : '';
-        $username = !empty($alumno['plat_usuario']) ? $alumno['plat_usuario'] : (!empty($cleanDni) ? $cleanDni : strtolower(explode('@', $alumno['email'])[0]));
+        // Si el alumno tiene DNI, usarlo como username preferente cuando plat_usuario esté vacío o pertenezca a otro alumno
+        $savedPlatUser = preg_replace('/[^a-z0-9_.-]/', '', strtolower(trim((string)($alumno['plat_usuario'] ?? ''))));
+        if ($cleanDni !== '' && $savedPlatUser !== '' && $savedPlatUser !== $cleanDni) {
+            // Comprobar si otro alumno de la intranet ya tiene ese plat_usuario (posible solapamiento anterior)
+            $stDupU = $pdo->prepare("SELECT id FROM alumnos WHERE LOWER(plat_usuario) = ? AND id != ? LIMIT 1");
+            $stDupU->execute([$savedPlatUser, $alumno['id']]);
+            if ($stDupU->fetchColumn()) {
+                $savedPlatUser = $cleanDni;
+            }
+        }
+        $username = !empty($savedPlatUser) ? $savedPlatUser : (!empty($cleanDni) ? $cleanDni : strtolower(explode('@', $alumno['email'])[0]));
         $username = preg_replace('/[^a-z0-9_.-]/', '', strtolower($username));
         $rawPassword = !empty($alumno['plat_clave']) ? $alumno['plat_clave'] : (!empty($cleanDni) ? ('Edite' . str_replace(['-', '.', ' '], '', $alumno['dni']) . '!') : 'Efp2026!');
         $password = MoodleAPI::ensureStrongPassword($rawPassword, $cleanDni ?: $username);
