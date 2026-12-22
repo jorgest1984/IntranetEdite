@@ -153,6 +153,57 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['action'])) {
                 $mpdo->prepare("UPDATE {$prefix}course SET cacherev = cacherev + 1 WHERE id = ?")->execute([$cidF]);
                 $msgSuccess = "Todos los temas ({$repairedCount}) del foro #{$targetForumId} asignados al grupo ID {$targetGroupId} y reparados.";
             }
+        } elseif ($action === 'unlock_all_course_forums' && !empty($_POST['course_id'])) {
+            // Desbloquear TODOS los foros del curso: quitar groupmodeforce, poner groupmode=0 en curso y en todos los foros,
+            // y poner todos los temas de debate en groupid=-1 (Todos los participantes) + sin fechas límite.
+            $cidAll = (int)$_POST['course_id'];
+            $mpdo->prepare("UPDATE {$prefix}course SET groupmode = 0, groupmodeforce = 0, cacherev = cacherev + 1 WHERE id = ?")->execute([$cidAll]);
+            $mpdo->prepare("
+                UPDATE {$prefix}course_modules cm
+                JOIN {$prefix}modules m ON cm.module = m.id
+                SET cm.groupmode = 0, cm.groupingid = 0, cm.visible = 1, cm.deletioninprogress = 0
+                WHERE m.name = 'forum' AND cm.course = ?
+            ")->execute([$cidAll]);
+            $stAllD = $mpdo->prepare("SELECT id FROM {$prefix}forum_discussions WHERE course = ?");
+            $stAllD->execute([$cidAll]);
+            $repairedCount = 0;
+            foreach ($stAllD->fetchAll(PDO::FETCH_COLUMN) as $didItem) {
+                $repairDiscussion((int)$didItem, -1, null);
+                $repairedCount++;
+            }
+            $mpdo->prepare("UPDATE {$prefix}course SET cacherev = cacherev + 1 WHERE id = ?")->execute([$cidAll]);
+            $msgSuccess = "Curso #{$cidAll}: TODOS los foros puestos en 'Sin grupos' y {$repairedCount} tema(s) restaurados y visibles para todos. Recarga Moodle con Ctrl+F5.";
+        } elseif ($action === 'add_teachers_to_groups' && !empty($_POST['course_id'])) {
+            // Añadir a todos los profesores/tutores matriculados en el curso (roleid 3, 4 o 1) a todos los grupos del curso
+            $cidAll = (int)$_POST['course_id'];
+            $stGrps = $mpdo->prepare("SELECT id FROM {$prefix}groups WHERE courseid = ?");
+            $stGrps->execute([$cidAll]);
+            $gIds = $stGrps->fetchAll(PDO::FETCH_COLUMN);
+
+            $stT = $mpdo->prepare("
+                SELECT DISTINCT ra.userid
+                FROM {$prefix}role_assignments ra
+                JOIN {$prefix}context ctx ON ra.contextid = ctx.id
+                WHERE ctx.contextlevel = 50 AND ctx.instanceid = ? AND ra.roleid IN (1, 2, 3, 4)
+            ");
+            $stT->execute([$cidAll]);
+            $tIds = $stT->fetchAll(PDO::FETCH_COLUMN);
+
+            $added = 0;
+            $now = time();
+            foreach ($gIds as $gidItem) {
+                foreach ($tIds as $tidItem) {
+                    $stChk = $mpdo->prepare("SELECT id FROM {$prefix}groups_members WHERE groupid = ? AND userid = ? LIMIT 1");
+                    $stChk->execute([(int)$gidItem, (int)$tidItem]);
+                    if (!$stChk->fetchColumn()) {
+                        $mpdo->prepare("INSERT INTO {$prefix}groups_members (groupid, userid, timeadded, component, itemid) VALUES (?, ?, ?, '', 0)")
+                             ->execute([(int)$gidItem, (int)$tidItem, $now]);
+                        $added++;
+                    }
+                }
+            }
+            $mpdo->prepare("UPDATE {$prefix}course SET cacherev = cacherev + 1 WHERE id = ?")->execute([$cidAll]);
+            $msgSuccess = "Tutores/profesores añadidos a todos los grupos del curso #{$cidAll} ({$added} asignaciones nuevas). Ahora podrán ver y publicar en cualquier grupo.";
         }
     } catch (Throwable $ex) {
         $msgError = "Error ejecutando acción: " . $ex->getMessage();
@@ -307,11 +358,29 @@ $nowTs = time();
                 <?php foreach ($courses as $c): ?>
                     <?php $cid = (int)$c['id']; $cForums = $forumsByCourse[$cid] ?? []; ?>
                     <div style="margin-bottom:1rem;padding:12px;background:#f8fafc;border-radius:10px;border:1px solid #e2e8f0;">
-                        <strong>Curso ID <?= $cid ?>:</strong> <?= htmlspecialchars($c['shortname']) ?> — <?= htmlspecialchars($c['fullname']) ?>
-                        <span class="tag <?= $c['visible'] ? 'tag-ok' : 'tag-warn' ?>"><?= $c['visible'] ? 'Visible' : 'Oculto' ?></span>
-                        <?php if (!empty($c['groupmodeforce'])): ?>
-                            <span class="tag tag-err">Modo grupo FORZADO en el curso (groupmodeforce=1)</span>
-                        <?php endif; ?>
+                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                            <div>
+                                <strong>Curso ID <?= $cid ?>:</strong> <?= htmlspecialchars($c['shortname']) ?> — <?= htmlspecialchars($c['fullname']) ?>
+                                <span class="tag <?= $c['visible'] ? 'tag-ok' : 'tag-warn' ?>"><?= $c['visible'] ? 'Visible' : 'Oculto' ?></span>
+                                <?php if (!empty($c['groupmodeforce'])): ?>
+                                    <span class="tag tag-err">Modo grupo FORZADO (groupmodeforce=1)</span>
+                                <?php endif; ?>
+                            </div>
+                            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                                <form method="POST" style="margin:0;">
+                                    <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
+                                    <input type="hidden" name="course_id" value="<?= $cid ?>">
+                                    <button type="submit" name="action" value="unlock_all_course_forums" class="btn-primary" style="padding:5px 11px;font-size:0.75rem;" onclick="return confirm('Esto pondrá TODOS los foros de este curso en Sin grupos y hará visibles todos los temas para todos los participantes. ¿Continuar?');">Desbloquear TODOS los foros del curso</button>
+                                </form>
+                                <?php if (!empty($groupsByCourse[$cid])): ?>
+                                <form method="POST" style="margin:0;">
+                                    <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
+                                    <input type="hidden" name="course_id" value="<?= $cid ?>">
+                                    <button type="submit" name="action" value="add_teachers_to_groups" style="padding:5px 11px;font-size:0.75rem;border-radius:8px;border:1px solid #0284c7;background:#eff6ff;color:#0369a1;font-weight:700;cursor:pointer;">Añadir tutores a todos los grupos</button>
+                                </form>
+                                <?php endif; ?>
+                            </div>
+                        </div>
                         <div style="margin-top:8px;overflow-x:auto;">
                             <table class="diag-table">
                                 <thead>
