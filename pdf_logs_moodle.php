@@ -45,6 +45,41 @@ if (!$moodleDb->isConnected()) {
 $mpdo = $moodleDb->getPDO();
 $prefix = $moodleDb->getTablePrefix();
 
+// Resolver userid de Moodle por nombre, DNI o email cuando viene ?q=...
+$user_q_param = trim((string)($_GET['q'] ?? ''));
+if (!$userid && $user_q_param !== '' && !$is_tutor_mode) {
+    $qParts = preg_split('/\s+/', $user_q_param, -1, PREG_SPLIT_NO_EMPTY);
+    $conds = [];
+    $qParams = [];
+    foreach ($qParts as $p) {
+        $conds[] = "LOWER(CONCAT(firstname, ' ', lastname, ' ', username, ' ', email)) LIKE LOWER(?)";
+        $qParams[] = '%' . $p . '%';
+    }
+    if (!empty($conds)) {
+        $stFindU = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE deleted = 0 AND " . implode(' AND ', $conds) . " LIMIT 20");
+        $stFindU->execute($qParams);
+        $candUids = array_map('intval', $stFindU->fetchAll(PDO::FETCH_COLUMN));
+        if (!empty($candUids)) {
+            if ($courseid > 0 && count($candUids) > 1) {
+                $phU = implode(',', array_fill(0, count($candUids), '?'));
+                $stBestU = $mpdo->prepare("
+                    SELECT userid, COUNT(*) as cnt
+                    FROM {$prefix}logstore_standard_log
+                    WHERE courseid = ? AND userid IN ($phU)
+                    GROUP BY userid
+                    ORDER BY cnt DESC
+                    LIMIT 1
+                ");
+                $stBestU->execute(array_merge([$courseid], $candUids));
+                $bestU = (int)$stBestU->fetchColumn();
+                $userid = $bestU > 0 ? $bestU : $candUids[0];
+            } else {
+                $userid = $candUids[0];
+            }
+        }
+    }
+}
+
 // Resolver userid de Moodle cuando se solicitan los registros del Tutor
 if (!$userid && $is_tutor_mode) {
     $tutorEmails = [];
