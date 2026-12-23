@@ -353,21 +353,26 @@
             window.efpToast('Importación completada con éxito', 'success', 3400);
         }
 
-        // Prevent accidental double submit on POST forms
+        // Prevent accidental double submit on POST forms without disabling button (preserves button name/value in POST)
         document.addEventListener('submit', function(e) {
             const form = e.target;
             if (!form || form.target === '_blank') return;
             const method = (form.method || 'get').toLowerCase();
             if (method !== 'post') return;
             const btn = e.submitter || form.querySelector('button[type="submit"]');
-            if (!btn || btn.disabled || btn.dataset.noSpinner) return;
+            if (!btn || btn.disabled || btn.dataset.noSpinner || btn.dataset.v2Submitting) return;
+            btn.dataset.v2Submitting = '1';
             setTimeout(() => {
-                if (e.defaultPrevented) return;
-                btn.disabled = true;
+                if (e.defaultPrevented) {
+                    delete btn.dataset.v2Submitting;
+                    return;
+                }
+                btn.style.pointerEvents = 'none';
+                btn.style.opacity = '0.72';
                 const spin = document.createElement('span');
                 spin.className = 'v2-btn-spinner';
                 btn.insertBefore(spin, btn.firstChild);
-            }, 0);
+            }, 20);
         });
     }
 

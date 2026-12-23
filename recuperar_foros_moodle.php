@@ -57,11 +57,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['action'])) {
                 }
             }
 
-            // 2. Verificar que userid y usermodified existan en {$prefix}user (Moodle hace INNER JOIN con ambos!)
+            // 2. Verificar que userid y usermodified existan y NO estén borrados (deleted = 0) en {$prefix}user
             $checkUser = function($uid) use ($mpdo, $prefix) {
                 $uid = (int)$uid;
                 if ($uid <= 0) return false;
-                $stU = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE id = ? LIMIT 1");
+                $stU = $mpdo->prepare("SELECT id FROM {$prefix}user WHERE id = ? AND deleted = 0 LIMIT 1");
                 $stU->execute([$uid]);
                 return (bool)$stU->fetchColumn();
             };
@@ -74,12 +74,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['action'])) {
                 $mpdo->prepare("UPDATE {$prefix}forum_posts SET userid = ? WHERE id = ?")->execute([$validUserId, $firstPostId]);
             }
             if ($firstPostId > 0) {
-                // Asegurar que el primer post no esté marcado como deleted/privado ni tenga parent != 0
+                // Asegurar que el primer post apunta a esta discusión y no está borrado ni es respuesta privada
                 try {
-                    $mpdo->prepare("UPDATE {$prefix}forum_posts SET parent = 0, privatereplyto = 0, deleted = 0 WHERE id = ?")->execute([$firstPostId]);
+                    $mpdo->prepare("UPDATE {$prefix}forum_posts SET discussion = ?, parent = 0, privatereplyto = 0, deleted = 0 WHERE id = ?")->execute([$did, $firstPostId]);
                 } catch (Throwable $eP) {
                     try {
-                        $mpdo->prepare("UPDATE {$prefix}forum_posts SET parent = 0 WHERE id = ?")->execute([$firstPostId]);
+                        $mpdo->prepare("UPDATE {$prefix}forum_posts SET discussion = ?, parent = 0 WHERE id = ?")->execute([$did, $firstPostId]);
                     } catch (Throwable $eP2) {}
                 }
             }
@@ -370,13 +370,15 @@ $nowTs = time();
                                 <form method="POST" style="margin:0;">
                                     <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
                                     <input type="hidden" name="course_id" value="<?= $cid ?>">
-                                    <button type="submit" name="action" value="unlock_all_course_forums" class="btn-primary" style="padding:5px 11px;font-size:0.75rem;" onclick="return confirm('Esto pondrá TODOS los foros de este curso en Sin grupos y hará visibles todos los temas para todos los participantes. ¿Continuar?');">Desbloquear TODOS los foros del curso</button>
+                                    <input type="hidden" name="action" value="unlock_all_course_forums">
+                                    <button type="submit" class="btn-primary" style="padding:5px 11px;font-size:0.75rem;" onclick="return confirm('Esto pondrá TODOS los foros de este curso en Sin grupos y hará visibles todos los temas para todos los participantes. ¿Continuar?');">Desbloquear TODOS los foros del curso</button>
                                 </form>
                                 <?php if (!empty($groupsByCourse[$cid])): ?>
                                 <form method="POST" style="margin:0;">
                                     <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
                                     <input type="hidden" name="course_id" value="<?= $cid ?>">
-                                    <button type="submit" name="action" value="add_teachers_to_groups" style="padding:5px 11px;font-size:0.75rem;border-radius:8px;border:1px solid #0284c7;background:#eff6ff;color:#0369a1;font-weight:700;cursor:pointer;">Añadir tutores a todos los grupos</button>
+                                    <input type="hidden" name="action" value="add_teachers_to_groups">
+                                    <button type="submit" style="padding:5px 11px;font-size:0.75rem;border-radius:8px;border:1px solid #0284c7;background:#eff6ff;color:#0369a1;font-weight:700;cursor:pointer;">Añadir tutores a todos los grupos</button>
                                 </form>
                                 <?php endif; ?>
                             </div>
@@ -401,18 +403,20 @@ $nowTs = time();
                                                     <form method="POST" style="margin:0;">
                                                         <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
                                                         <input type="hidden" name="target_forum_id" value="<?= (int)$f['id'] ?>">
-                                                        <button type="submit" name="action" value="fix_forum_all" class="btn-primary" style="padding:5px 10px;font-size:0.74rem;" onclick="return confirm('Esto desactivará el forzado de grupos del curso, pondrá este foro en Sin grupos y reparará todos sus temas para que sean visibles inmediatamente. ¿Continuar?');">Reparar foro y mostrar temas</button>
+                                                        <input type="hidden" name="action" value="fix_forum_all">
+                                                        <button type="submit" class="btn-primary" style="padding:5px 10px;font-size:0.74rem;" onclick="return confirm('Esto desactivará el forzado de grupos del curso, pondrá este foro en Sin grupos y reparará todos sus temas para que sean visibles inmediatamente. ¿Continuar?');">Reparar foro y mostrar temas</button>
                                                     </form>
                                                     <?php if (!empty($groupsByCourse[$cid])): ?>
                                                     <form method="POST" style="margin:0;display:flex;gap:4px;">
                                                         <input type="hidden" name="q" value="<?= htmlspecialchars($q) ?>">
                                                         <input type="hidden" name="target_forum_id" value="<?= (int)$f['id'] ?>">
+                                                        <input type="hidden" name="action" value="assign_forum_group">
                                                         <select name="target_group_id" style="font-size:0.72rem;padding:3px;">
                                                             <?php foreach ($groupsByCourse[$cid] as $gIdOpt => $gNameOpt): ?>
                                                                 <option value="<?= (int)$gIdOpt ?>"><?= htmlspecialchars($gNameOpt) ?></option>
                                                             <?php endforeach; ?>
                                                         </select>
-                                                        <button type="submit" name="action" value="assign_forum_group" style="padding:3px 7px;font-size:0.72rem;border-radius:6px;border:1px solid #cbd5e1;cursor:pointer;">Asignar todos</button>
+                                                        <button type="submit" style="padding:3px 7px;font-size:0.72rem;border-radius:6px;border:1px solid #cbd5e1;cursor:pointer;">Asignar todos</button>
                                                     </form>
                                                     <?php endif; ?>
                                                 </div>
